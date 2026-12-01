@@ -812,13 +812,15 @@ async function offerUpdate() {
 }
 
 // ---- Resources
-let usage = null, resTimer = 0;
+let usage = null, resTimer = 0, resVisible = false;
 const fmtPct = n => n == null ? "–" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`;
 const KIND = { tunnel: "Tunnels", app: "Your apps", tunmon: "tunmon itself" };
 
 async function loadResources() {
   clearTimeout(resTimer);
-  if (document.hidden) return;
+  // Only measured while the section is on screen; the monitor then drops
+  // back to a slow rate by itself.
+  if (document.hidden || !resVisible) return;
   try {
     usage = await fetch("api/resources").then(r => r.json());
     renderResources();
@@ -1348,7 +1350,11 @@ for (const a of links) a.addEventListener("click", e => { e.preventDefault(); do
 const wanted = decodeURIComponent((location.hash.match(/^#site=(.+)$/) || [])[1] || "");
 loadStatus().then(() => { if (wanted && snap && snap.hosts.some(h => h.report.id === wanted)) openSheet(wanted); });
 loadTraffic();
-loadResources();
+new IntersectionObserver(entries => {
+  const was = resVisible;
+  resVisible = entries.some(e => e.isIntersecting);
+  if (resVisible && !was) loadResources();
+}, { rootMargin: "200px 0px" }).observe($("resources-h").parentElement);
 loadUpdate();
 setInterval(() => { if (!document.hidden) loadUpdate(); }, 10 * 60 * 1000);
 if (location.hash === "#settings") openSettings();

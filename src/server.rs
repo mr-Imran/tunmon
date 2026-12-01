@@ -40,6 +40,8 @@ pub struct App {
     /// When the traffic view was last asked for; the sampler slows down
     /// while nobody is looking.
     pub watched: Arc<std::sync::atomic::AtomicU64>,
+    /// The same, for the resources view.
+    pub usage_watched: Arc<std::sync::atomic::AtomicU64>,
     pub store: Arc<Store>,
 }
 
@@ -119,7 +121,7 @@ async fn about(State(app): State<App>) -> Json<serde_json::Value> {
 }
 
 async fn resources(State(app): State<App>) -> Json<crate::resources::ResourceView> {
-    app.watched.store(util::now(), std::sync::atomic::Ordering::Relaxed);
+    app.usage_watched.store(util::now(), std::sync::atomic::Ordering::Relaxed);
     Json(app.resources.read().unwrap_or_else(|e| e.into_inner()).as_ref().clone())
 }
 

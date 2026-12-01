@@ -494,6 +494,7 @@ async fn daemon(cfg: Arc<Config>, config_path: PathBuf, embedded: bool) -> Resul
     let live: traffic::SharedTraffic = Arc::new(RwLock::new(Arc::new(traffic::TrafficView::default())));
     let usage: resources::SharedResources = Arc::new(RwLock::new(Arc::new(resources::ResourceView::default())));
     let watched = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let usage_watched = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut initial = update::UpdateInfo { current: update::CURRENT.into(), ..Default::default() };
     match update::target_path() {
         Ok(_) => initial.can_apply = true,
@@ -511,6 +512,7 @@ async fn daemon(cfg: Arc<Config>, config_path: PathBuf, embedded: bool) -> Resul
         shared: shared.clone(),
         traffic: live.clone(),
         watched: watched.clone(),
+        usage_watched: usage_watched.clone(),
         store: store.clone(),
     });
     let server = tokio::spawn(async move {
@@ -520,7 +522,7 @@ async fn daemon(cfg: Arc<Config>, config_path: PathBuf, embedded: bool) -> Resul
             })
             .await;
     });
-    let usage_task = tokio::spawn(resources::run(shared.clone(), watched.clone(), usage));
+    let usage_task = tokio::spawn(resources::run(shared.clone(), usage_watched, usage));
     let update_task = tokio::spawn(update_loop(config.clone(), update_info));
 
     // Registered once, so a signal arriving mid-round is not lost.

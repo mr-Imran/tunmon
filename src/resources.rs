@@ -17,7 +17,7 @@ const LIVE_EVERY: Duration = Duration::from_secs(2);
 const IDLE_EVERY: Duration = Duration::from_secs(30);
 /// Which process owns which port changes rarely; rescanning is the
 /// expensive part, so it is reused for this long.
-const PORT_MAP_TTL: Duration = Duration::from_secs(30);
+const PORT_MAP_TTL: Duration = Duration::from_secs(120);
 const WATCH_WINDOW: u64 = 15;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -171,7 +171,9 @@ fn is_local(host: &str) -> bool {
 struct Sampler {
     cpu: Option<(Instant, u64, u64)>,
     procs: HashMap<u32, (Instant, u64)>,
-    ports: Option<(Instant, HashMap<u16, u32>)>,
+    /// When the owners were last looked up, which ports were asked about,
+    /// and what was found.
+    ports: Option<(Instant, std::collections::BTreeSet<u16>, HashMap<u16, u32>)>,
     series: VecDeque<Point>,
 }
 
@@ -254,12 +256,20 @@ impl Sampler {
         }
 
         let ports = local_ports(snap);
-        let stale =
-            self.ports.as_ref().is_none_or(|(t, map)| t.elapsed() > PORT_MAP_TTL || ports.keys().any(|p| !map.contains_key(p)));
-        if stale && !ports.is_empty() {
-            self.ports = Some((at, port_owners()));
+        // Rescan only when the list of ports changes, an owner exits, or the
+        // map is old. A port with nothing on it is a valid answer and must
+        // not trigger a rescan every sample.
+        let wanted: std::collections::BTreeSet<u16> = ports.keys().copied().collect();
+        let stale = self.ports.as_ref().is_none_or(|(t, asked, map)| {
+            t.elapsed() > PORT_MAP_TTL
+                || *asked != wanted
+                || map.values().any(|pid| !std::path::Path::new(&format!("/proc/{pid}")).exists())
+        });
+        if stale && !wanted.is_empty() {
+            self.ports = Some((at, wanted, port_owners()));
         }
-        let owners = self.ports.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+        let owners = self.ports.as_ref().map(|(_, _, m)| m.clone()).unwrap_or_default();
+        let listening: std::collections::HashSet<u16> = util::listeners().iter().map(|l| l.port).collect();
         // One row per process, even when it serves several ports.
         let mut by_pid: BTreeMap<u32, (Vec<u16>, Vec<String>)> = BTreeMap::new();
         for (port, sites) in &ports {
@@ -270,7 +280,7 @@ impl Sampler {
                     e.1.extend(sites.iter().cloned());
                 }
                 None => {
-                    let listening = util::listeners().iter().any(|l| l.port == *port);
+                    let listening = listening.contains(port);
                     procs.push(Proc {
                         kind: "app".into(),
                         name: format!("port {port}"),

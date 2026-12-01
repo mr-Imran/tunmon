@@ -4,6 +4,10 @@
 
 Monitors your tunnelled hostnames and tells you **why** each one is or isn't working.
 
+![tunmon finds every tunnelled site, checks the whole path a visitor takes, and says what is wrong and how to fix it](docs/overview.svg)
+
+<sub>Illustration with example data.</sub>
+
 ```
 $ tunmon doctor
 Connectors
