@@ -45,6 +45,18 @@ fn webhook_payload(url: &str, e: &Event) -> serde_json::Value {
     }
 }
 
+/// A desktop notification through notify-send; silently skipped when there
+/// is no notification service.
+pub async fn desktop(title: &str, body: &str, urgent: bool) {
+    let _ = tokio::process::Command::new("notify-send")
+        .args(["-a", "tunmon", "-u", if urgent { "critical" } else { "normal" }, title, body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+}
+
 pub struct Alerter {
     cfg: Alerts,
     /// Created on the first webhook, which on a healthy setup is never.

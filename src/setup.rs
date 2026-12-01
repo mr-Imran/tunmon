@@ -133,7 +133,7 @@ pub async fn setup(cfg_path: Option<&Path>, opts: Options) -> Result<()> {
             let _ = gui::open(&format!("http://{}/", cfg.listen));
         } else {
             println!("\nOpening tunmon. Monitoring runs while the window is open.");
-            crate::run_gui(std::sync::Arc::new(cfg)).await?;
+            crate::run_gui(std::sync::Arc::new(cfg), cfg_file).await?;
         }
     }
     Ok(())

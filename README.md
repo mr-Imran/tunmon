@@ -50,6 +50,7 @@ Without systemd (some containers, WSL), background monitoring is skipped; `tunmo
 | `tunmon list` | Show the tunnels and hostnames found on this machine. |
 | `tunmon watch` | Re-check continuously in the terminal. |
 | `tunmon daemon` | Monitor in the background: history, alerts, dashboard, metrics. |
+| `tunmon update` | Install the latest release in place (`--check` only reports). The dashboard offers the same with one click. |
 | `tunmon gui` | Open the dashboard in its own window. Starts monitoring itself if no daemon is running. `--install-launcher` adds tunmon to the application menu. |
 | `tunmon status` | Ask the running daemon for the current state, with uptime and traffic. |
 | `tunmon events` | Recent state changes. |
@@ -111,6 +112,16 @@ Things to know:
 ## The window
 
 `tunmon gui` shows the dashboard as a desktop window, using an installed Chrome, Chromium, Brave, Edge or Vivaldi in app mode with its own profile. Without one of those it opens a tab in the default browser. If the daemon is not running, monitoring runs inside the window's process and stops when you close it; use `tunmon service install` to keep monitoring in the background.
+
+## The dashboard
+
+- **Sites**: every hostname with its state, and a detail view per site.
+- **Tunnels**: traffic per tunnel, and **Start / Stop / Restart** buttons. These work for tunnels run by systemd (user services without a password, system services may ask for one). A tunnel started by hand can be stopped but not started again, because its command line usually holds the tunnel token, which tunmon never stores.
+- **Resources**: CPU and memory for the machine, each tunnel, the local apps your sites point at (found by their port), and tunmon itself. Apps run by another user or in a container show their port but not their usage.
+- **Settings**: check interval, alert rules, webhooks, which sites to watch, update checks, or the raw config file. Changes apply right away, and comments in the file are kept.
+- **Updates**: once a day tunmon asks GitHub whether a newer release exists (turn it off in Settings). When there is one, the dashboard shows an update button; it downloads the release, verifies its checksum, replaces the program and restarts. Copies built from source update with git instead.
+
+The API only answers requests addressed to `localhost` or an IP address, and actions are only accepted from the dashboard itself, so other websites open in your browser cannot read it or press its buttons.
 
 ## Footprint
 

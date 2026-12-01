@@ -1,17 +1,40 @@
+use crate::config::Config;
 use crate::model::{Snapshot, Verdict};
 use crate::monitor::Shared;
 use crate::store::Store;
+use crate::update::UpdateInfo;
 use crate::util;
-use axum::extract::{Query, State};
-use axum::http::{header, StatusCode};
-use axum::response::{Html, IntoResponse, Json};
-use axum::routing::get;
+use axum::extract::{Query, Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+/// Requests from the dashboard to the monitor loop.
+#[derive(Debug)]
+pub enum Ctl {
+    /// Re-read the config file and rebuild the checkers.
+    Reload,
+    /// Run a round of checks now.
+    Kick,
+    /// Replace this process with the program at this path.
+    Restart(PathBuf),
+}
 
 #[derive(Clone)]
 pub struct App {
+    pub ctl: tokio::sync::mpsc::Sender<Ctl>,
+    pub config: Arc<RwLock<Arc<Config>>>,
+    pub config_path: PathBuf,
+    pub update: Arc<RwLock<UpdateInfo>>,
+    pub resources: crate::resources::SharedResources,
+    /// Running inside `tunmon gui` rather than as a service: it cannot
+    /// restart itself without closing the window.
+    pub embedded: bool,
     pub shared: Shared,
     pub traffic: crate::traffic::SharedTraffic,
     /// When the traffic view was last asked for; the sampler slows down
@@ -21,7 +44,18 @@ pub struct App {
 }
 
 pub fn router(app: App) -> Router {
+    let actions = Router::new()
+        .route("/api/config", post(save_config))
+        .route("/api/update/check", post(check_update))
+        .route("/api/update/apply", post(apply_update))
+        .route("/api/tunnel", post(tunnel_action))
+        .layer(axum::middleware::from_fn(require_dashboard));
     Router::new()
+        .merge(actions)
+        .route("/api/about", get(about))
+        .route("/api/config", get(get_config))
+        .route("/api/update", get(get_update))
+        .route("/api/resources", get(resources))
         .route("/", get(|| async { Html(include_str!("../assets/dashboard.html")) }))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/status", get(status))
@@ -31,15 +65,213 @@ pub fn router(app: App) -> Router {
         .route("/api/site", get(site))
         .route("/icon.svg", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], crate::gui::ICON_SVG) }))
         .route("/metrics", get(metrics))
+        .layer(axum::middleware::from_fn(local_only))
         .with_state(app)
+}
+
+/// Only answers requests addressed to an IP literal or `localhost`. A web
+/// page using DNS rebinding reaches us under its own domain name, so this
+/// keeps other websites in the browser from reading or driving the API.
+async fn local_only(req: Request, next: Next) -> Response {
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if !host_allowed(host) {
+        return (StatusCode::FORBIDDEN, "tunmon only answers on localhost or an IP address").into_response();
+    }
+    next.run(req).await
+}
+
+fn host_allowed(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host)
+    };
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Actions need a header that a browser only lets a page send to its own
+/// origin, and a matching Origin when one is present.
+async fn require_dashboard(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let marked = headers.get("x-tunmon").is_some_and(|v| v == "1");
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let origin_ok = headers
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .is_none_or(|o| o.split_once("://").map(|(_, h)| h.trim_end_matches('/')) == Some(host));
+    if req.method() != Method::POST || !marked || !origin_ok {
+        return (StatusCode::FORBIDDEN, "actions are only accepted from the tunmon dashboard").into_response();
+    }
+    next.run(req).await
+}
+
+fn fail(status: StatusCode, msg: impl std::fmt::Display) -> Response {
+    (status, Json(serde_json::json!({ "ok": false, "error": msg.to_string() }))).into_response()
+}
+
+async fn about(State(app): State<App>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "version": crate::update::CURRENT,
+        "embedded": app.embedded,
+        "config_path": app.config_path,
+        "repository": env!("CARGO_PKG_REPOSITORY"),
+    }))
+}
+
+async fn resources(State(app): State<App>) -> Json<crate::resources::ResourceView> {
+    app.watched.store(util::now(), std::sync::atomic::Ordering::Relaxed);
+    Json(app.resources.read().unwrap_or_else(|e| e.into_inner()).as_ref().clone())
+}
+
+async fn get_config(State(app): State<App>) -> Response {
+    let exists = app.config_path.exists();
+    let text = if exists {
+        match std::fs::read_to_string(&app.config_path) {
+            Ok(t) => t,
+            Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("reading {}: {e}", app.config_path.display())),
+        }
+    } else {
+        crate::config::EXAMPLE.to_string()
+    };
+    let current = app.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+    Json(serde_json::json!({
+        "path": app.config_path,
+        "exists": exists,
+        "text": text,
+        "values": current.as_ref(),
+        "ignored": current.ignored(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SaveConfig {
+    text: Option<String>,
+    changes: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+async fn save_config(State(app): State<App>, Json(body): Json<SaveConfig>) -> Response {
+    let base = std::fs::read_to_string(&app.config_path).unwrap_or_else(|_| crate::config::EXAMPLE.to_string());
+    let text = match (body.text, body.changes) {
+        (Some(t), _) => match Config::parse(&t) {
+            Ok(_) => t,
+            Err(e) => return fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        },
+        (None, Some(changes)) => match crate::config::apply_changes(&base, &changes) {
+            Ok(t) => t,
+            // TOML errors quote the file; the last line is the reason.
+            Err(e) => {
+                let text = format!("{e:#}");
+                let reason = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(&text).trim().to_string();
+                return fail(StatusCode::BAD_REQUEST, format!("those settings are not valid: {reason}"));
+            }
+        },
+        (None, None) => return fail(StatusCode::BAD_REQUEST, "nothing to save"),
+    };
+    let new = match Config::parse(&text) {
+        Ok(c) => c,
+        Err(e) => return fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    if let Some(dir) = app.config_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = app.config_path.with_extension("toml.saving");
+    if let Err(e) = std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &app.config_path)) {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("saving {}: {e}", app.config_path.display()));
+    }
+    let old_listen = app.config.read().unwrap_or_else(|e| e.into_inner()).listen.clone();
+    let _ = app.ctl.send(Ctl::Reload).await;
+    Json(serde_json::json!({
+        "ok": true,
+        "restart_needed": new.listen != old_listen,
+        "message": if new.listen != old_listen {
+            format!("Saved. The new address {} takes effect when tunmon restarts.", new.listen)
+        } else {
+            "Saved and applied.".to_string()
+        },
+    }))
+    .into_response()
+}
+
+async fn get_update(State(app): State<App>) -> Json<UpdateInfo> {
+    Json(app.update.read().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+async fn check_update(State(app): State<App>) -> Json<UpdateInfo> {
+    let info = crate::update::check().await;
+    *app.update.write().unwrap_or_else(|e| e.into_inner()) = info.clone();
+    Json(info)
+}
+
+async fn apply_update(State(app): State<App>) -> Response {
+    let info = app.update.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(latest) = info.latest.filter(|_| info.available) else {
+        return fail(StatusCode::BAD_REQUEST, "no newer version is known; check for updates first");
+    };
+    let path = match crate::update::apply(&latest).await {
+        Ok(p) => p,
+        Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    };
+    if app.embedded {
+        return Json(serde_json::json!({
+            "ok": true,
+            "restarting": false,
+            "message": format!("Updated to {latest}. Close and reopen tunmon to start using it."),
+        }))
+        .into_response();
+    }
+    let ctl = app.ctl.clone();
+    tokio::spawn(async move {
+        // Let this response reach the browser first.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let _ = ctl.send(Ctl::Restart(path)).await;
+    });
+    Json(serde_json::json!({ "ok": true, "restarting": true, "message": format!("Updated to {latest}. Restarting…") }))
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct TunnelAction {
+    key: String,
+    action: crate::control::Action,
+}
+
+async fn tunnel_action(State(app): State<App>, Json(body): Json<TunnelAction>) -> Response {
+    let Some(conn) = snapshot(&app).connectors.iter().find(|c| c.key == body.key).cloned() else {
+        return fail(StatusCode::NOT_FOUND, "that tunnel is no longer known");
+    };
+    let result = tokio::task::spawn_blocking(move || crate::control::perform(&conn, body.action)).await;
+    match result {
+        Ok(Ok(message)) => {
+            let ctl = app.ctl.clone();
+            tokio::spawn(async move {
+                // Give the tunnel a moment to come up or go down, then re-check.
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let _ = ctl.send(Ctl::Kick).await;
+            });
+            Json(serde_json::json!({ "ok": true, "message": message })).into_response()
+        }
+        Ok(Err(e)) => fail(StatusCode::CONFLICT, format!("{e:#}")),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 fn snapshot(app: &App) -> Arc<Snapshot> {
     app.shared.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-async fn status(State(app): State<App>) -> Json<Snapshot> {
-    Json(snapshot(&app).as_ref().clone())
+#[derive(serde::Serialize)]
+struct StatusView {
+    #[serde(flatten)]
+    snapshot: Snapshot,
+    /// What the dashboard may offer for each connector, by key.
+    controls: std::collections::HashMap<String, crate::control::Abilities>,
+}
+
+async fn status(State(app): State<App>) -> Json<StatusView> {
+    let snapshot = snapshot(&app).as_ref().clone();
+    let controls = snapshot.connectors.iter().map(|c| (c.key.clone(), crate::control::abilities(c))).collect();
+    Json(StatusView { snapshot, controls })
 }
 
 async fn traffic(State(app): State<App>) -> Json<crate::traffic::TrafficView> {
@@ -258,6 +490,16 @@ async fn metrics(State(app): State<App>) -> impl IntoResponse {
 mod tests {
     use super::*;
     use crate::model::{Connector, HostStatus, Report};
+
+    #[test]
+    fn only_local_hosts_are_answered() {
+        for ok in ["127.0.0.1:7878", "localhost:7878", "[::1]:7878", "192.168.1.5:7878", "LOCALHOST", "10.0.0.2"] {
+            assert!(host_allowed(ok), "{ok}");
+        }
+        for bad in ["evil.example.com:7878", "localhost.evil.com:7878", "", "127.0.0.1.nip.io:7878"] {
+            assert!(!host_allowed(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn prometheus_text() {

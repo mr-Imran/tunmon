@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// Seconds between check rounds in `daemon` and `watch`.
@@ -25,12 +25,14 @@ pub struct Config {
     pub forget_after_days: u64,
     /// Seconds between traffic samples in the daemon.
     pub traffic_interval_secs: u64,
+    /// Look for a new release once a day.
+    pub check_updates: bool,
     pub discovery: Discovery,
     pub alerts: Alerts,
     pub target: Vec<Target>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Discovery {
     pub cloudflared: bool,
@@ -38,7 +40,7 @@ pub struct Discovery {
     pub ngrok_api: String,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Alerts {
     /// Desktop notification through `notify-send`.
@@ -52,7 +54,7 @@ pub struct Alerts {
 }
 
 /// Adds a hostname by hand, or overrides how a discovered one is checked.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Target {
     pub hostname: String,
@@ -76,6 +78,7 @@ impl Default for Config {
             retention_days: 14,
             forget_after_days: 7,
             traffic_interval_secs: 2,
+            check_updates: true,
             discovery: Discovery::default(),
             alerts: Alerts::default(),
             target: Vec::new(),
@@ -113,12 +116,28 @@ impl Config {
             }
         };
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        Ok(cfg.normalized())
+    }
+
+    /// Validates config text the way `load` would, without touching disk.
+    pub fn parse(text: &str) -> Result<Config> {
+        let cfg: Config = toml::from_str(text)?;
+        Ok(cfg.normalized())
+    }
+
+    fn normalized(self) -> Config {
+        let mut cfg = self;
         cfg.interval_secs = cfg.interval_secs.max(5);
         cfg.timeout_secs = cfg.timeout_secs.clamp(1, 120);
         cfg.fail_threshold = cfg.fail_threshold.max(1);
         cfg.traffic_interval_secs = cfg.traffic_interval_secs.clamp(1, 60);
-        Ok(cfg)
+        cfg
+    }
+
+    /// Hostnames the user has told tunmon to leave alone.
+    pub fn ignored(&self) -> Vec<String> {
+        self.target.iter().filter(|t| t.ignore).map(|t| t.hostname.clone()).collect()
     }
 
     pub fn target_for(&self, hostname: &str) -> Option<&Target> {
@@ -138,6 +157,7 @@ cert_warn_days = 14       # warn when a certificate is this close to expiry
 retention_days = 14       # check history kept this long
 forget_after_days = 7     # drop hostnames whose connector has been gone this long
 traffic_interval_secs = 2 # how often the daemon samples bandwidth
+check_updates = true      # look for a new tunmon release once a day (asks GitHub)
 
 [discovery]
 cloudflared = true
@@ -168,9 +188,166 @@ on_recovery = true
 # origin = "http://localhost:9000"
 "#;
 
+/// Applies settings from the dashboard to the config file text, keeping its
+/// comments and layout, and returns the new text after validating it.
+///
+/// `changes` maps keys to values: top-level keys such as `interval_secs`,
+/// `alerts.<key>`, and `ignored`, the full list of hostnames to skip.
+pub fn apply_changes(text: &str, changes: &serde_json::Map<String, serde_json::Value>) -> Result<String> {
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let mut doc: DocumentMut = text.parse().context("the config file is not valid TOML")?;
+
+    fn to_item(v: &serde_json::Value) -> Result<Item> {
+        Ok(match v {
+            serde_json::Value::Bool(b) => value(*b),
+            serde_json::Value::Number(n) if n.is_u64() => value(n.as_u64().unwrap_or(0) as i64),
+            serde_json::Value::Number(n) if n.is_i64() => value(n.as_i64().unwrap_or(0)),
+            serde_json::Value::String(s) => value(s.as_str()),
+            serde_json::Value::Array(items) => {
+                let mut arr = Array::new();
+                for i in items {
+                    match i {
+                        serde_json::Value::String(s) => arr.push(s.as_str()),
+                        serde_json::Value::Number(n) if n.is_u64() => arr.push(n.as_u64().unwrap_or(0) as i64),
+                        _ => anyhow::bail!("unsupported list item {i}"),
+                    }
+                }
+                value(arr)
+            }
+            serde_json::Value::Null => Item::None,
+            other => anyhow::bail!("unsupported value {other}"),
+        })
+    }
+
+    for (key, v) in changes {
+        if key == "ignored" {
+            let wanted: Vec<String> = v
+                .as_array()
+                .context("`ignored` must be a list")?
+                .iter()
+                .filter_map(|h| h.as_str().map(|s| s.trim().to_lowercase()))
+                .filter(|h| !h.is_empty())
+                .collect();
+            set_ignored(&mut doc, &wanted);
+            continue;
+        }
+        let (table, field) = match key.split_once('.') {
+            Some((t, f)) => (Some(t), f),
+            None => (None, key.as_str()),
+        };
+        let item = to_item(v)?;
+        match table {
+            None => {
+                if item.is_none() {
+                    doc.remove(field);
+                } else {
+                    doc[field] = item;
+                }
+            }
+            Some(t) => {
+                if !doc.contains_key(t) {
+                    doc[t] = Item::Table(Table::new());
+                }
+                let tbl = doc[t].as_table_mut().with_context(|| format!("`{t}` is not a table"))?;
+                if item.is_none() {
+                    tbl.remove(field);
+                } else {
+                    tbl[field] = item;
+                }
+            }
+        }
+    }
+    let out = doc.to_string();
+    Config::parse(&out).context("those settings are not valid")?;
+    Ok(out)
+}
+
+fn set_ignored(doc: &mut toml_edit::DocumentMut, wanted: &[String]) {
+    use toml_edit::{value, ArrayOfTables, Item, Table};
+    if !doc.contains_key("target") {
+        doc["target"] = Item::ArrayOfTables(ArrayOfTables::new());
+    }
+    let Some(targets) = doc["target"].as_array_of_tables_mut() else { return };
+    let mut seen = Vec::new();
+    // Update existing entries in place; drop ones that only existed to ignore.
+    let mut keep = Vec::new();
+    for t in targets.iter() {
+        let host = t.get("hostname").and_then(|h| h.as_str()).unwrap_or("").to_lowercase();
+        let ignore = wanted.contains(&host);
+        seen.push(host.clone());
+        let only_ignore = t.iter().all(|(k, _)| k == "hostname" || k == "ignore");
+        keep.push(!(only_ignore && !ignore));
+    }
+    let mut i = 0;
+    targets.retain(|_| {
+        let k = keep[i];
+        i += 1;
+        k
+    });
+    for t in targets.iter_mut() {
+        let host = t.get("hostname").and_then(|h| h.as_str()).unwrap_or("").to_lowercase();
+        if wanted.contains(&host) {
+            t["ignore"] = value(true);
+        } else {
+            t.remove("ignore");
+        }
+    }
+    for host in wanted.iter().filter(|h| !seen.contains(h)) {
+        let mut t = Table::new();
+        t["hostname"] = value(host.as_str());
+        t["ignore"] = value(true);
+        targets.push(t);
+    }
+    if targets.is_empty() {
+        doc.remove("target");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn changes(json: &str) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn edits_keep_comments_and_validate() {
+        let out = apply_changes(
+            EXAMPLE,
+            &changes(r#"{"interval_secs": 60, "alerts.webhooks": ["https://example.com/hook"], "alerts.on_degraded": true}"#),
+        )
+        .unwrap();
+        assert!(out.contains("# tunmon configuration."), "comments survive");
+        assert!(out.contains("interval_secs = 60"));
+        let cfg = Config::parse(&out).unwrap();
+        assert_eq!(cfg.interval_secs, 60);
+        assert_eq!(cfg.alerts.webhooks, vec!["https://example.com/hook".to_string()]);
+        assert!(cfg.alerts.on_degraded);
+        assert!(apply_changes(EXAMPLE, &changes(r#"{"interval_secs": "often"}"#)).is_err());
+        assert!(apply_changes(EXAMPLE, &changes(r#"{"no_such_key": 1}"#)).is_err());
+        let cleared = apply_changes(&out, &changes(r#"{"alerts.command": null}"#)).unwrap();
+        assert!(Config::parse(&cleared).unwrap().alerts.command.is_none());
+    }
+
+    #[test]
+    fn ignore_list_round_trips() {
+        let base = "interval_secs = 30\n\n[[target]]\nhostname = \"api.example.com\"\npath = \"/health\"\n\n[[target]]\nhostname = \"old.example.com\"\nignore = true\n";
+        let out = apply_changes(base, &changes(r#"{"ignored": ["api.example.com", "new.example.com"]}"#)).unwrap();
+        let cfg = Config::parse(&out).unwrap();
+        let mut ignored = cfg.ignored();
+        ignored.sort();
+        assert_eq!(ignored, vec!["api.example.com", "new.example.com"]);
+        assert!(
+            cfg.target.iter().any(|t| t.hostname == "api.example.com" && t.path.as_deref() == Some("/health")),
+            "other settings kept"
+        );
+        assert!(!cfg.target.iter().any(|t| t.hostname == "old.example.com"), "an entry that only ignored is removed");
+        let none = apply_changes(&out, &changes(r#"{"ignored": []}"#)).unwrap();
+        let cfg = Config::parse(&none).unwrap();
+        assert!(cfg.ignored().is_empty());
+        assert_eq!(cfg.target.len(), 1);
+    }
 
     #[test]
     fn example_parses_to_defaults() {

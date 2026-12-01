@@ -1,17 +1,20 @@
 mod alert;
 mod check;
 mod config;
+mod control;
 mod diagnose;
 mod discovery;
 mod gui;
 mod model;
 mod monitor;
 mod render;
+mod resources;
 mod server;
 mod service;
 mod setup;
 mod store;
 mod traffic;
+mod update;
 mod util;
 
 use anyhow::{bail, Context, Result};
@@ -83,6 +86,12 @@ enum Cmd {
         json: bool,
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Check for a newer release and install it
+    Update {
+        /// Only report whether an update is available
+        #[arg(long)]
+        check: bool,
     },
     /// Open the dashboard in its own window
     Gui {
@@ -207,6 +216,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         other => other,
     };
     let cfg = Arc::new(Config::load(cli.config.as_deref())?);
+    let config_path = cli.config.clone().unwrap_or_else(Config::default_path);
     let style = render::Style::detect();
 
     match cmd {
@@ -273,7 +283,38 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
         }
 
-        Cmd::Daemon => daemon(cfg).await.map(|_| ExitCode::SUCCESS),
+        Cmd::Daemon => daemon(cfg, config_path, false).await.map(|_| ExitCode::SUCCESS),
+
+        Cmd::Update { check } => {
+            let info = update::check().await;
+            if let Some(e) = &info.error {
+                bail!("could not check for updates: {e}");
+            }
+            let latest = info.latest.clone().unwrap_or_default();
+            if !info.available {
+                println!("tunmon {} is the latest version.", info.current);
+                return Ok(ExitCode::SUCCESS);
+            }
+            println!("tunmon {latest} is available (you have {}).", info.current);
+            if let Some(url) = &info.url {
+                println!("What's new: {url}");
+            }
+            if check {
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(why) = &info.cannot_apply_reason {
+                bail!("cannot update this copy: {why}");
+            }
+            let path = update::apply(&latest).await?;
+            println!("Installed {latest} at {}.", path.display());
+            if service::unit_path().exists() && service::available() {
+                match std::process::Command::new("systemctl").args(["--user", "restart", "tunmon.service"]).status() {
+                    Ok(s) if s.success() => println!("Restarted background monitoring."),
+                    _ => println!("Restart background monitoring to finish: systemctl --user restart tunmon.service"),
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
 
         Cmd::Status { json, verbose } => {
             let snap: Snapshot = daemon_get(&cfg, "/api/status").await?;
@@ -300,7 +341,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 gui::install_launcher()?;
                 return Ok(ExitCode::SUCCESS);
             }
-            run_gui(cfg).await.map(|_| ExitCode::SUCCESS)
+            run_gui(cfg, config_path).await.map(|_| ExitCode::SUCCESS)
         }
 
         Cmd::Events { limit } => {
@@ -354,11 +395,11 @@ pub(crate) async fn daemon_alive(cfg: &Config) -> bool {
 
 /// Shows the dashboard window. When no daemon is running, one is started
 /// inside this process and lives as long as the window does.
-pub(crate) async fn run_gui(cfg: Arc<Config>) -> Result<()> {
+pub(crate) async fn run_gui(cfg: Arc<Config>, config_path: PathBuf) -> Result<()> {
     let url = format!("http://{}/", cfg.listen);
     let mut own_daemon = None;
     if !daemon_alive(&cfg).await {
-        let mut task = tokio::spawn(daemon(cfg.clone()));
+        let mut task = tokio::spawn(daemon(cfg.clone(), config_path, true));
         let mut ready = false;
         for _ in 0..50 {
             tokio::select! {
@@ -416,12 +457,32 @@ async fn daemon_get<T: serde::de::DeserializeOwned>(cfg: &Config, path: &str) ->
     Ok(resp.error_for_status()?.json().await?)
 }
 
-async fn daemon(cfg: Arc<Config>) -> Result<()> {
+/// Looks for a new release a minute after start and then once a day, and
+/// tells the user once per new version.
+async fn update_loop(config: Arc<RwLock<Arc<Config>>>, info: Arc<RwLock<update::UpdateInfo>>) {
+    let mut told: Option<String> = None;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    loop {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if cfg.check_updates {
+            let found = update::check().await;
+            if found.available && found.latest != told && cfg.alerts.desktop {
+                told = found.latest.clone();
+                let latest = found.latest.clone().unwrap_or_default();
+                alert::desktop(&format!("tunmon {latest} is available"), "Open tunmon to update with one click.", false).await;
+            }
+            *info.write().unwrap_or_else(|e| e.into_inner()) = found;
+        }
+        tokio::time::sleep(Duration::from_secs(86_400)).await;
+    }
+}
+
+async fn daemon(cfg: Arc<Config>, config_path: PathBuf, embedded: bool) -> Result<()> {
     use tokio::signal::unix::{signal, SignalKind};
 
     let store = Arc::new(Store::open_default()?);
-    let checker = Arc::new(Checker::new(cfg.clone())?);
     let shared: monitor::Shared = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+    let config = Arc::new(RwLock::new(cfg.clone()));
 
     let listener = tokio::net::TcpListener::bind(&cfg.listen)
         .await
@@ -429,10 +490,29 @@ async fn daemon(cfg: Arc<Config>) -> Result<()> {
     println!("tunmon {}: checking every {}s, dashboard on http://{}/", env!("CARGO_PKG_VERSION"), cfg.interval_secs, cfg.listen);
 
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let (ctl_tx, mut ctl_rx) = tokio::sync::mpsc::channel::<server::Ctl>(8);
     let live: traffic::SharedTraffic = Arc::new(RwLock::new(Arc::new(traffic::TrafficView::default())));
+    let usage: resources::SharedResources = Arc::new(RwLock::new(Arc::new(resources::ResourceView::default())));
     let watched = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let sampler = tokio::spawn(traffic::run(cfg.clone(), shared.clone(), store.clone(), live.clone(), watched.clone()));
-    let app = server::router(server::App { shared: shared.clone(), traffic: live, watched, store: store.clone() });
+    let mut initial = update::UpdateInfo { current: update::CURRENT.into(), ..Default::default() };
+    match update::target_path() {
+        Ok(_) => initial.can_apply = true,
+        Err(why) => initial.cannot_apply_reason = Some(why),
+    }
+    let update_info = Arc::new(RwLock::new(initial));
+
+    let app = server::router(server::App {
+        ctl: ctl_tx,
+        config: config.clone(),
+        config_path: config_path.clone(),
+        update: update_info.clone(),
+        resources: usage.clone(),
+        embedded,
+        shared: shared.clone(),
+        traffic: live.clone(),
+        watched: watched.clone(),
+        store: store.clone(),
+    });
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
@@ -440,27 +520,68 @@ async fn daemon(cfg: Arc<Config>) -> Result<()> {
             })
             .await;
     });
+    let usage_task = tokio::spawn(resources::run(shared.clone(), watched.clone(), usage));
+    let update_task = tokio::spawn(update_loop(config.clone(), update_info));
 
-    let mut monitor = monitor::Monitor::new(cfg.clone(), store, checker, shared);
-    let mut ticker = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Registered once, so a signal arriving mid-round is not lost.
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut restart_into = None;
 
-    loop {
-        tokio::select! {
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
-            _ = async {
-                ticker.tick().await;
-                monitor.tick().await;
-            } => {}
+    // Each pass builds the checkers from the current settings; saving
+    // settings in the dashboard starts a new pass without a restart.
+    'generations: loop {
+        let cfg = config.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let checker = Arc::new(Checker::new(cfg.clone())?);
+        let sampler = tokio::spawn(traffic::run(cfg.clone(), shared.clone(), store.clone(), live.clone(), watched.clone()));
+        let mut monitor = monitor::Monitor::new(cfg.clone(), store.clone(), checker, shared.clone());
+        let mut ticker = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let stop = loop {
+            tokio::select! {
+                _ = interrupt.recv() => break true,
+                _ = terminate.recv() => break true,
+                msg = ctl_rx.recv() => match msg {
+                    Some(server::Ctl::Reload) => match Config::load(Some(&config_path)) {
+                        Ok(new) => {
+                            *config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
+                            println!("tunmon: settings reloaded");
+                            break false;
+                        }
+                        Err(e) => eprintln!("tunmon: keeping the old settings: {e:#}"),
+                    },
+                    Some(server::Ctl::Kick) => {
+                        monitor.tick().await;
+                        ticker.reset();
+                    }
+                    Some(server::Ctl::Restart(path)) => {
+                        restart_into = Some(path);
+                        break true;
+                    }
+                    None => break true,
+                },
+                _ = async {
+                    ticker.tick().await;
+                    monitor.tick().await;
+                } => {}
+            }
+        };
+        sampler.abort();
+        if stop {
+            break 'generations;
         }
     }
+
     println!("tunmon: shutting down");
-    sampler.abort();
+    usage_task.abort();
+    update_task.abort();
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
+    if let Some(path) = restart_into {
+        println!("tunmon: restarting into {}", path.display());
+        // Only returns if starting the new program failed.
+        return Err(update::restart_into(&path));
+    }
     Ok(())
 }

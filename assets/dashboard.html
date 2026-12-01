@@ -217,7 +217,96 @@
   .pill { display: inline-flex; align-items: center; gap: 6px; border: 0; cursor: pointer; text-decoration: none; background: var(--primary); color: var(--on-primary); font-weight: 700; font-size: 14px; padding: 9px 18px; border-radius: 99px; transition: border-radius .4s var(--spring), transform .3s var(--spring); }
   .pill:hover { border-radius: 14px; transform: translateY(-1px); }
 
+  /* Buttons */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; cursor: pointer; font-weight: 700; font-size: 13px;
+    padding: 8px 15px; border-radius: 99px; background: var(--tone-2); color: var(--ink); transition: border-radius .4s var(--spring), transform .25s var(--spring), opacity .2s; }
+  .btn:hover:not(:disabled) { border-radius: 12px; }
+  .btn:active:not(:disabled) { transform: scale(.95); }
+  .btn:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn[hidden] { display: none; }
+  .btn.primary { background: var(--primary); color: var(--on-primary); }
+  .btn.danger { background: var(--bad-box); color: var(--on-bad-box); }
+  .btn.busy { pointer-events: none; }
+  .btn.busy::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actions:empty { display: none; }
+  .tunnel .why-not { font-size: 12px; color: var(--soft); }
+  .tunnel.busy { opacity: .7; }
+
+  /* Update chip in the hero */
+  #update-btn { border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 13px; color: #1d1a25; background: #ffe17a; padding: 6px 13px; border-radius: 99px;
+    display: inline-flex; align-items: center; gap: 7px; box-shadow: 0 6px 18px -8px rgb(0 0 0 / .5); animation: pop .5s var(--spring) both; transition: border-radius .4s var(--spring), transform .3s var(--spring); }
+  #update-btn:hover { border-radius: 12px; transform: translateY(-1px); }
+  #update-btn[hidden] { display: none; }
+  #update-btn .spark { display: inline-block; animation: wiggle 2.4s ease-in-out infinite; }
+  @keyframes wiggle { 0%, 70%, 100% { transform: rotate(0); } 80% { transform: rotate(18deg) scale(1.2); } 90% { transform: rotate(-12deg); } }
+
+  /* Toasts */
+  #toasts { position: fixed; left: 50%; bottom: 82px; translate: -50% 0; display: grid; gap: 8px; z-index: 20; width: min(460px, calc(100vw - 24px)); pointer-events: none; }
+  .toast { background: var(--ink); color: var(--surface); border-radius: 18px; padding: 11px 16px; font-size: 14px; box-shadow: var(--shadow); animation: rise .45s var(--spring) both; transition: opacity .3s, transform .3s; }
+  .toast.bad { background: var(--bad-box); color: var(--on-bad-box); }
+  .toast.gone { opacity: 0; transform: translateY(8px); }
+
+  /* Resources */
+  .meter { height: 6px; border-radius: 99px; background: var(--tone); overflow: hidden; margin-top: 6px; }
+  .meter i { display: block; height: 100%; border-radius: 99px; background: currentColor; transition: width .6s var(--spring); }
+  .procs { padding: 6px 0; }
+  .procs h4 { margin: 10px 18px 4px; font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+  .proc { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(120px, 1fr) 84px 64px 84px; gap: 12px; align-items: center; padding: 9px 18px; font-size: 14px; }
+  .proc + .proc { border-top: 1px solid var(--tone); }
+  .proc .who { min-width: 0; }
+  .proc .who b { font-weight: 700; overflow-wrap: anywhere; }
+  .proc .who small { display: block; color: var(--soft); font-size: 12px; overflow-wrap: anywhere; }
+  .proc .cpu { display: grid; grid-template-columns: minmax(0, 1fr) 50px; gap: 8px; align-items: center; color: var(--primary); }
+  .proc .cpu .meter { margin: 0; }
+  .proc .cpu span, .proc .n { color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .proc .n.soft { color: var(--soft); }
+  .proc-head { color: var(--soft); font-size: 12px; font-weight: 600; padding-top: 4px; padding-bottom: 4px; }
+  .proc-head span { text-align: right; }
+
+  /* Settings */
+  .field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; padding: 10px 0; }
+  .field + .field { border-top: 1px solid var(--tone); }
+  .field label { font-weight: 650; font-size: 14px; }
+  .field small { grid-column: 1; color: var(--soft); font-size: 12px; line-height: 1.4; }
+  .field.wide { grid-template-columns: 1fr; }
+  .field.wide small { grid-column: 1; }
+  .field input[type=number], .field input[type=text], .field select, .field textarea, .raw {
+    font: inherit; font-size: 14px; color: var(--ink); background: var(--tone); border: 2px solid transparent; border-radius: 14px; padding: 8px 12px; min-width: 0; }
+  .field input[type=number] { width: 96px; text-align: right; }
+  .field input:focus, .field select:focus, .field textarea:focus, .raw:focus { outline: none; border-color: var(--primary); }
+  .field textarea { width: 100%; min-height: 64px; resize: vertical; font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-size: 13px; }
+  .raw { width: 100%; min-height: 300px; resize: vertical; font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-size: 12.5px; line-height: 1.5; }
+  .switch { appearance: none; width: 50px; height: 30px; border-radius: 99px; background: var(--tone-2); border: 2px solid var(--outline); position: relative; cursor: pointer; flex: none;
+    transition: background .25s, border-color .25s; margin: 0; }
+  .switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 18px; height: 18px; border-radius: 50%; background: var(--soft); transition: transform .4s var(--spring), width .2s, background .25s; }
+  .switch:checked { background: var(--primary); border-color: var(--primary); }
+  .switch:checked::after { transform: translateX(19px); background: var(--on-primary); }
+  .switch:active::after { width: 24px; }
+  .switch:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+  .save-bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 0 4px; background: linear-gradient(transparent, var(--bg) 30%); }
+  .save-bar span { margin-right: auto; color: var(--soft); font-size: 13px; }
+  .site-toggle { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+  .site-toggle + .site-toggle { border-top: 1px solid var(--tone); }
+  .site-toggle span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .notes { white-space: pre-wrap; font-size: 13px; max-height: 220px; overflow: auto; background: var(--tone); border-radius: 16px; padding: 10px 12px; margin: 10px 0 0; }
+
+  /* Small centred question box */
+  dialog.ask { margin: auto; height: auto; max-height: 90dvh; width: min(440px, calc(100vw - 24px)); border-radius: 28px; padding: 22px; box-shadow: var(--shadow); }
+  dialog.ask[open] { animation: pop .35s var(--spring); display: block; }
+  dialog.ask h3 { margin: 0 0 8px; font-size: 19px; letter-spacing: -.01em; }
+  dialog.ask p { margin: 0; color: var(--soft); }
+  dialog.ask .actions { justify-content: flex-end; margin-top: 18px; }
+  .nav button { border: 0; background: none; cursor: pointer; font: inherit; color: var(--soft); font-weight: 650; font-size: 14px; padding: 9px 16px; border-radius: 99px; transition: background .3s, color .3s; white-space: nowrap; }
+  .nav button:hover { background: var(--tone); color: var(--ink); }
+
   @media (max-width: 760px) {
+    .proc { grid-template-columns: minmax(0, 1fr) 70px 70px; }
+    .proc .cpu { grid-column: 1 / -1; grid-row: 2; }
+    .proc .threads, .proc .age { display: none; }
+    .proc-head { display: none; }
     .hero { padding: 20px 20px 24px; border-radius: 30px; }
     .hero-body { flex-direction: column; align-items: flex-start; gap: 16px; }
     #score { width: 120px; height: 120px; align-self: flex-end; margin-top: -8px; }
@@ -256,6 +345,7 @@
         <h1 id="headline">Taking a first look around.</h1>
         <p id="subline"></p>
         <div class="chips" id="chips"></div>
+        <button id="update-btn" type="button" hidden><span class="spark">✨</span><span id="update-text">Update available</span></button>
       </div>
       <div id="score" title="Sites that are up"><svg id="score-shape"></svg><div><b id="score-num">–</b><span id="score-label">sites up</span></div></div>
     </div>
@@ -298,14 +388,52 @@
   </section>
 
   <section>
+    <h2 id="resources-h">Resources <small id="res-note">this machine, your tunnels and the apps behind them</small></h2>
+    <div class="traffic">
+      <div class="stats">
+        <div class="stat"><div class="value" id="r-cpu">–</div><div class="label"><span class="key in"></span>CPU in use</div></div>
+        <div class="stat"><div class="value" id="r-mem">–</div><div class="label"><span class="key out"></span><span id="r-mem-label">memory in use</span></div></div>
+        <div class="stat"><div class="value" id="r-load">–</div><div class="label" id="r-load-label">load</div></div>
+        <div class="stat"><div class="value" id="r-up">–</div><div class="label">since the last restart</div></div>
+      </div>
+      <div class="chart-card box">
+        <div class="chart-head">
+          <span id="r-chart-title">CPU and memory</span>
+          <span class="legend"><span class="key in"></span>CPU</span>
+          <span class="legend"><span class="key out"></span>Memory</span>
+        </div>
+        <div class="chart" id="res-chart"></div>
+      </div>
+    </div>
+    <div id="procs" class="box procs" style="margin-top:12px"></div>
+  </section>
+
+  <section>
     <h2 id="lately-h">Lately</h2>
     <ul id="events" class="events box"></ul>
   </section>
 </main>
 
 <nav class="nav" aria-label="Sections">
-  <a href="#top" class="on">Overview</a><a href="#traffic">Traffic</a><a href="#sites-h">Sites</a><a href="#tunnels-h">Tunnels</a><a href="#lately-h">Lately</a>
+  <a href="#top" class="on">Overview</a><a href="#traffic">Traffic</a><a href="#sites-h">Sites</a><a href="#tunnels-h">Tunnels</a><a href="#resources-h">Resources</a><a href="#lately-h">Lately</a><button type="button" id="settings-open">⚙ Settings</button>
 </nav>
+<div id="toasts" aria-live="polite"></div>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="sheet-head">
+    <span class="avatar" style="background:var(--primary-box);color:var(--on-primary-box)">⚙</span>
+    <div style="min-width:0"><h3 id="settings-title">Settings</h3><p id="settings-sub" class="mono"></p></div>
+    <button class="x" id="settings-close" aria-label="Close">✕</button>
+  </div>
+  <div class="sheet-body" id="settings-body"></div>
+</dialog>
+
+<dialog id="ask" class="ask" aria-labelledby="ask-title">
+  <h3 id="ask-title"></h3>
+  <p id="ask-text"></p>
+  <div id="ask-extra"></div>
+  <div class="actions"><button type="button" class="btn" id="ask-no">Cancel</button><button type="button" class="btn primary" id="ask-yes">OK</button></div>
+</dialog>
 
 <dialog id="sheet" aria-labelledby="sheet-title">
   <div class="sheet-head">
@@ -543,11 +671,24 @@ function renderTunnels() {
   sync(box, list, c => c.key, () => {
     const card = el("div", "tunnel box"), title = el("div", "title"), dot = el("span", "dot"), label = el("span"), note = el("div", "note"), facts = el("div", "facts");
     title.append(dot, label);
-    card._c = { dot, label, note, values: [] };
+    const actions = el("div", "actions"), whyNot = el("div", "why-not");
+    const buttons = {};
+    for (const [action, text, cls] of [["start", "▶ Start", "primary"], ["restart", "↻ Restart", ""], ["stop", "■ Stop", "danger"]]) {
+      const b = el("button", `btn ${cls}`, text);
+      b.type = "button";
+      b.addEventListener("click", () => tunnelAction(card, action, b));
+      buttons[action] = b;
+      actions.append(b);
+    }
+    card._c = { dot, label, note, values: [], buttons, whyNot };
     for (const name of FACTS) { const f = el("div", "fact"), b = el("b"); f.append(b, el("span", null, name)); card._c.values.push(b); facts.append(f); }
-    card.append(title, note, facts);
+    card.append(title, note, facts, actions, whyNot);
     return card;
   }, (card, c) => {
+    card._conn = c;
+    const can = (snap.controls || {})[c.key] || {};
+    for (const a of ["start", "restart", "stop"]) card._c.buttons[a].hidden = !can[a];
+    set(card._c.whyNot, can.note || "");
     const x = card._c, t = live.get(c.key), ok = c.running && c.ready_connections !== 0;
     const cls = `dot ${ok ? "t-ok" : "t-bad pulse"}`;
     if (x.dot.className !== cls) x.dot.className = cls;
@@ -566,6 +707,337 @@ function renderTunnels() {
       b ? fmtBytes(t.last_24h.rx_bytes) : "n/a", b ? fmtBytes(t.last_24h.tx_bytes) : "n/a", fmtCount(t.last_24h.requests)] : ["–", "–", "–", "–", "–", "–"];
     x.values.forEach((node, i) => set(node, v[i]));
   });
+}
+
+// ---- Actions: a header only this page can send, so other websites can't.
+async function act(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-tunmon": "1" }, body: JSON.stringify(body || {}) });
+  let j = {};
+  try { j = await r.json(); } catch (e) { /* not JSON */ }
+  if (!r.ok || j.ok === false) throw new Error(j.error || `The monitor answered ${r.status}`);
+  return j;
+}
+
+function toast(text, bad) {
+  const t = el("div", `toast${bad ? " bad" : ""}`, text);
+  $("toasts").append(t);
+  setTimeout(() => { t.classList.add("gone"); setTimeout(() => t.remove(), 350); }, bad ? 7000 : 4000);
+}
+
+const askDlg = $("ask");
+function ask(title, text, yes, danger, extra) {
+  set($("ask-title"), title);
+  set($("ask-text"), text);
+  $("ask-extra").replaceChildren(...(extra ? [extra] : []));
+  const ok = $("ask-yes");
+  ok.textContent = yes;
+  ok.className = `btn ${danger ? "danger" : "primary"}`;
+  ok.hidden = !yes;
+  askDlg.showModal();
+  return new Promise(done => {
+    const finish = v => { ok.onclick = null; $("ask-no").onclick = null; askDlg.onclose = null; if (askDlg.open) askDlg.close(); done(v); };
+    ok.onclick = () => finish(true);
+    $("ask-no").onclick = () => finish(false);
+    askDlg.onclose = () => finish(false);
+  });
+}
+
+async function tunnelAction(card, action, button) {
+  const c = card._conn, name = c.unit || c.provider;
+  const sites = snap.hosts.filter(h => h.report.connector_key === c.key).map(h => h.report.id);
+  if (action !== "start") {
+    const what = action === "stop" ? "Stop" : "Restart";
+    const effect = action === "stop"
+      ? (sites.length ? `${plural(sites.length, "This site goes", "These sites go")} offline until you start it again: ${sites.join(", ")}.` : "Nothing tunmon watches uses this tunnel.")
+      : (sites.length ? `${unit(sites.length, "site")} will be unreachable for a few seconds.` : "It will be back in a few seconds.");
+    if (!await ask(`${what} ${name}?`, effect, what, action === "stop")) return;
+  }
+  button.classList.add("busy");
+  card.classList.add("busy");
+  try {
+    const r = await act("api/tunnel", { key: c.key, action });
+    toast(`${r.message}. Checking your sites again…`);
+    setTimeout(loadStatus, 4500);
+  } catch (e) {
+    toast(`Could not ${action} ${name}: ${e.message}`, true);
+  } finally {
+    button.classList.remove("busy");
+    card.classList.remove("busy");
+  }
+}
+
+// ---- Updates
+let updateInfo = null;
+async function loadUpdate() {
+  try { updateInfo = await fetch("api/update").then(r => r.json()); } catch (e) { return; }
+  const btn = $("update-btn");
+  btn.hidden = !updateInfo.available;
+  if (updateInfo.available) set($("update-text"), `Update to ${updateInfo.latest}`);
+}
+$("update-btn").addEventListener("click", () => offerUpdate());
+
+async function offerUpdate() {
+  const u = updateInfo;
+  if (!u || !u.available) return;
+  const extra = el("div");
+  if (u.notes) extra.append(el("div", "notes", u.notes));
+  if (u.url) { const a = el("a", null, "Read the full release notes ↗"); a.href = u.url; a.target = "_blank"; a.rel = "noopener"; a.style.cssText = "display:inline-block;margin-top:10px;color:var(--primary);font-weight:700;font-size:13px"; extra.append(a); }
+  if (!u.can_apply) {
+    await ask(`tunmon ${u.latest} is available`, `You have ${u.current}. This copy can't update itself: ${u.cannot_apply_reason}.`, "", false, extra);
+    return;
+  }
+  if (!await ask(`Update to tunmon ${u.latest}?`, `You have ${u.current}. The update is downloaded from GitHub and checked before it replaces this copy. Monitoring pauses for a moment while tunmon restarts.`, "Update now", false, extra)) return;
+  const btn = $("update-btn");
+  btn.classList.add("busy");
+  set($("update-text"), "Downloading…");
+  try {
+    const r = await act("api/update/apply");
+    if (!r.restarting) { toast(r.message); set($("update-text"), "Updated. Reopen tunmon"); return; }
+    set($("update-text"), "Restarting…");
+    const target = u.latest, until = Date.now() + 60000;
+    while (Date.now() < until) {
+      await new Promise(res => setTimeout(res, 1000));
+      try {
+        const about = await fetch("api/about").then(r => r.json());
+        if (about.version === target) { location.reload(); return; }
+      } catch (e) { /* restarting */ }
+    }
+    toast("The update was installed, but tunmon did not come back. Try restarting it.", true);
+  } catch (e) {
+    toast(`Update failed, nothing was changed: ${e.message}`, true);
+    set($("update-text"), `Update to ${u.latest}`);
+  } finally {
+    btn.classList.remove("busy");
+  }
+}
+
+// ---- Resources
+let usage = null, resTimer = 0;
+const fmtPct = n => n == null ? "–" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`;
+const KIND = { tunnel: "Tunnels", app: "Your apps", tunmon: "tunmon itself" };
+
+async function loadResources() {
+  clearTimeout(resTimer);
+  if (document.hidden) return;
+  try {
+    usage = await fetch("api/resources").then(r => r.json());
+    renderResources();
+  } catch (e) { /* loadStatus reports a lost monitor */ }
+  resTimer = setTimeout(loadResources, ((usage && usage.interval_secs) || 2) * 1000);
+}
+
+function renderResources() {
+  const s = usage.system;
+  if (!usage.generated_at) return;
+  const memPct = s.mem_total ? s.mem_used * 100 / s.mem_total : 0;
+  glide($("r-cpu"), s.cpu_pct, fmtPct);
+  glide($("r-mem"), memPct, fmtPct);
+  set($("r-mem-label"), `of ${fmtBytes(s.mem_total)} memory`);
+  set($("r-load"), s.load[0].toFixed(2));
+  set($("r-load-label"), `load, ${s.cores} ${plural(s.cores, "core", "cores")}`);
+  set($("r-up"), span(s.uptime_secs));
+  const mins = Math.round(usage.window_secs / 60);
+  set($("r-chart-title"), `CPU and memory, last ${mins} minutes`);
+  const t1 = usage.generated_at, t0 = t1 - usage.window_secs;
+  drawChart($("res-chart"), {
+    t0, t1, pts: usage.series.filter(p => p.t >= t0), fmt: v => `${Math.round(v)}%`, floor: 100, live: true,
+    series: [{ key: "mem", color: "var(--out)", name: "memory" }, { key: "cpu", color: "var(--in)", name: "CPU" }],
+    left: `${mins} min ago`, when: p => new Date(p.t * 1000).toLocaleTimeString(),
+    empty: usage.series.length < 2 ? "Measuring…" : null,
+    label: `CPU ${fmtPct(s.cpu_pct)}, memory ${fmtPct(memPct)} in use.`,
+  });
+
+  const box = $("procs");
+  const rows = [];
+  for (const kind of ["tunnel", "app", "tunmon"]) {
+    const list = usage.processes.filter(p => p.kind === kind);
+    if (!list.length) continue;
+    rows.push({ head: kind });
+    for (const p of list) rows.push(p);
+  }
+  sync(box, rows, r => r.head ? `h:${r.head}` : `${r.kind}:${r.pid ?? r.name}`, r => {
+    if (r.head) {
+      const wrap = el("div");
+      wrap.append(el("h4", null, KIND[r.head]));
+      const head = el("div", "proc proc-head");
+      head.append(el("span", null, ""), el("span", null, "CPU (one core = 100%)"), el("span", null, "Memory"), el("span", "threads", "Threads"), el("span", "age", "Running"));
+      head.firstChild.style.textAlign = "left";
+      wrap.append(head);
+      return wrap;
+    }
+    const row = el("div", "proc"), who = el("div", "who"), name = el("b"), sub = el("small");
+    who.append(name, sub);
+    const cpu = el("div", "cpu"), meter = el("div", "meter"), fill = el("i"), pct = el("span");
+    meter.append(fill); cpu.append(meter, pct);
+    const mem = el("span", "n"), threads = el("span", "n threads"), age = el("span", "n age");
+    row.append(who, cpu, mem, threads, age);
+    row._p = { name, sub, fill, pct, mem, threads, age };
+    return row;
+  }, (row, r) => {
+    if (r.head) return;
+    const x = row._p;
+    set(x.name, r.kind === "app" && r.pid ? `${r.name} · port ${r.port}` : r.name);
+    const sub = [];
+    if (r.sites.length) sub.push(r.sites.join(", "));
+    if (r.note) sub.push(r.note);
+    if (r.pid) sub.push(`pid ${r.pid}`);
+    set(x.sub, sub.join(" · "));
+    const known = r.cpu_pct != null;
+    x.fill.style.width = `${known ? Math.min(100, r.cpu_pct) : 0}%`;
+    set(x.pct, known ? fmtPct(r.cpu_pct) : "–");
+    set(x.mem, r.rss_bytes != null ? fmtBytes(r.rss_bytes) : "–");
+    set(x.threads, r.threads != null ? String(r.threads) : "–");
+    set(x.age, r.running_secs != null ? span(r.running_secs) : "–");
+    x.mem.classList.toggle("soft", r.rss_bytes == null);
+  });
+}
+
+// ---- Settings
+const settingsDlg = $("settings");
+$("settings-open").addEventListener("click", openSettings);
+$("settings-close").addEventListener("click", () => settingsDlg.close());
+settingsDlg.addEventListener("click", e => { if (e.target === settingsDlg) settingsDlg.close(); });
+
+function field(labelText, help, control, wide) {
+  const f = el("div", `field${wide ? " wide" : ""}`), id = `f-${Math.random().toString(36).slice(2)}`;
+  const label = el("label", null, labelText);
+  label.htmlFor = id; control.id = id;
+  if (wide) f.append(label, control, el("small", null, help));
+  else f.append(label, control, el("small", null, help));
+  return f;
+}
+const number = (v, min, max, step) => { const i = el("input"); i.type = "number"; i.value = v; i.min = min; i.max = max; i.step = step || 1; return i; };
+const text = (v, placeholder) => { const i = el("input"); i.type = "text"; i.value = v ?? ""; i.placeholder = placeholder || ""; i.spellcheck = false; return i; };
+const toggle = v => { const i = el("input", "switch"); i.type = "checkbox"; i.checked = !!v; i.setAttribute("role", "switch"); return i; };
+const choice = (v, options) => { const s = el("select"); for (const [val, label] of options) { const o = el("option", null, label); o.value = val; s.append(o); } s.value = String(v); if (s.value !== String(v)) { const o = el("option", null, `${v} seconds`); o.value = v; s.append(o); s.value = String(v); } return s; };
+
+async function openSettings() {
+  let d, about;
+  try { [d, about] = await Promise.all([fetch("api/config").then(r => r.json()), fetch("api/about").then(r => r.json())]); }
+  catch (e) { toast("Could not load the settings.", true); return; }
+  const v = d.values, body = $("settings-body");
+  set($("settings-sub"), d.path);
+  const out = [];
+  const c = {};
+
+  c.interval = choice(v.interval_secs, [["15", "Every 15 seconds"], ["30", "Every 30 seconds"], ["60", "Every minute"], ["120", "Every 2 minutes"], ["300", "Every 5 minutes"]]);
+  c.threshold = number(v.fail_threshold, 1, 10);
+  c.timeout = number(v.timeout_secs, 1, 120);
+  c.slow = number(v.slow_ms, 100, 60000, 100);
+  c.cert = number(v.cert_warn_days, 1, 90);
+  out.push(panel("Checking",
+    field("How often", "Each check sends one small request to every site.", c.interval),
+    field("Failures before an alert", "A site is called down only after this many bad checks in a row, so a single blip stays quiet.", c.threshold),
+    field("Give up after (seconds)", "How long to wait for an answer before calling it a timeout.", c.timeout),
+    field("Slow above (ms)", "Answers slower than this count as struggling.", c.slow),
+    field("Certificate warning (days)", "Warn when a certificate expires within this many days.", c.cert)));
+
+  c.desktop = toggle(v.alerts.desktop);
+  c.degraded = toggle(v.alerts.on_degraded);
+  c.recovery = toggle(v.alerts.on_recovery);
+  c.webhooks = el("textarea"); c.webhooks.value = v.alerts.webhooks.join("\n"); c.webhooks.placeholder = "https://hooks.slack.com/services/…"; c.webhooks.spellcheck = false;
+  c.command = text(v.alerts.command, "notify-send \"$TUNMON_HOST is $TUNMON_STATE\"");
+  out.push(panel("Alerts",
+    field("Desktop notifications", "Pop up a notification on this computer.", c.desktop),
+    field("Tell me when a site struggles", "Off: only alert when a site goes fully down.", c.degraded),
+    field("Tell me when it comes back", "Send a second alert when a site recovers.", c.recovery),
+    field("Webhooks", "One address per line. Slack and Discord get a formatted message; anything else gets JSON.", c.webhooks, true),
+    field("Run a command", "Runs on every alert with TUNMON_HOST, TUNMON_STATE, TUNMON_CAUSE, TUNMON_SUMMARY and TUNMON_HINT set. Leave empty for none.", c.command, true)));
+
+  const ignored = new Set(d.ignored.map(h => h.toLowerCase()));
+  const hosts = [...new Set([...(snap ? snap.hosts.map(h => h.report.hostname || h.report.id) : []), ...d.ignored])].filter(Boolean).sort();
+  const siteSwitches = [];
+  const sitesPanel = panel("Sites to watch");
+  if (!hosts.length) sitesPanel.append(el("p", "soft", "No sites found yet."));
+  for (const h of hosts) {
+    const row = el("label", "site-toggle"), sw = toggle(!ignored.has(h.toLowerCase()));
+    row.append(el("span", "mono", h), sw);
+    siteSwitches.push([h, sw]);
+    sitesPanel.append(row);
+  }
+  sitesPanel.append(el("small", "soft", "Switched-off sites are not checked and send no alerts."));
+  out.push(sitesPanel);
+
+  c.publicDns = toggle(!!v.public_dns);
+  c.updates = toggle(v.check_updates);
+  const checkNow = el("button", "btn", "Check for updates now");
+  checkNow.type = "button";
+  const status = el("small", "soft");
+  const describe = u => u.error ? `Could not check: ${u.error}` : u.available ? `tunmon ${u.latest} is available.` : u.checked_at ? `You have the latest version (${u.current}).` : `You have ${u.current}.`;
+  if (updateInfo) set(status, describe(updateInfo));
+  checkNow.addEventListener("click", async () => {
+    checkNow.classList.add("busy");
+    try { updateInfo = await act("api/update/check"); set(status, describe(updateInfo)); loadUpdate(); if (updateInfo.available) offerUpdate(); }
+    catch (e) { set(status, `Could not check: ${e.message}`); }
+    finally { checkNow.classList.remove("busy"); }
+  });
+  const aboutRow = el("div", "actions"); aboutRow.style.alignItems = "center"; aboutRow.append(checkNow, status);
+  out.push(panel(`Updates and privacy · tunmon ${about.version}`,
+    field("Check for updates", "Once a day tunmon asks GitHub whether a newer release exists. Nothing about your sites is sent.", c.updates),
+    field("Second-opinion DNS", "Also look sites up through Cloudflare's public DNS, to tell a missing record from a local resolver problem.", c.publicDns),
+    aboutRow));
+
+  c.listen = text(v.listen);
+  c.retention = number(v.retention_days, 1, 365);
+  c.forget = number(v.forget_after_days, 1, 365);
+  out.push(panel("Advanced",
+    field("Dashboard address", "Where this page and the API listen. Takes effect after a restart. Anything other than 127.0.0.1 exposes it to your network, without a password.", c.listen, true),
+    field("Keep history (days)", "Older checks are deleted.", c.retention),
+    field("Forget vanished tunnels after (days)", "Sites whose tunnel disappeared stay listed this long.", c.forget)));
+
+  const raw = el("textarea", "raw"); raw.value = d.text; raw.spellcheck = false;
+  const saveRaw = el("button", "btn", "Save file"); saveRaw.type = "button";
+  const rawBox = el("details"), rawSum = el("summary", null, "Edit the file directly");
+  rawSum.style.cssText = "cursor:pointer;font-weight:700;font-size:13px;color:var(--soft);padding:4px 0";
+  const rawActions = el("div", "actions"); rawActions.style.marginTop = "10px"; rawActions.append(saveRaw);
+  rawBox.append(rawSum, raw, rawActions);
+  out.push(panel(null, rawBox));
+  saveRaw.addEventListener("click", async () => {
+    saveRaw.classList.add("busy");
+    try { const r = await act("api/config", { text: raw.value }); toast(r.message); settingsDlg.close(); setTimeout(loadStatus, 1500); }
+    catch (e) { toast(`Not saved: ${e.message}`, true); }
+    finally { saveRaw.classList.remove("busy"); }
+  });
+
+  const bar = el("div", "save-bar"), hint = el("span", null, "Changes apply right away."), cancel = el("button", "btn", "Cancel"), save = el("button", "btn primary", "Save");
+  cancel.type = save.type = "button";
+  bar.append(hint, cancel, save);
+  out.push(bar);
+  cancel.addEventListener("click", () => settingsDlg.close());
+  save.addEventListener("click", async () => {
+    const changes = {};
+    const num = (input, key, cur) => { const n = Number(input.value); if (Number.isFinite(n) && n !== cur) changes[key] = Math.round(n); };
+    num(c.interval, "interval_secs", v.interval_secs);
+    num(c.threshold, "fail_threshold", v.fail_threshold);
+    num(c.timeout, "timeout_secs", v.timeout_secs);
+    num(c.slow, "slow_ms", v.slow_ms);
+    num(c.cert, "cert_warn_days", v.cert_warn_days);
+    num(c.retention, "retention_days", v.retention_days);
+    num(c.forget, "forget_after_days", v.forget_after_days);
+    if (c.desktop.checked !== v.alerts.desktop) changes["alerts.desktop"] = c.desktop.checked;
+    if (c.degraded.checked !== v.alerts.on_degraded) changes["alerts.on_degraded"] = c.degraded.checked;
+    if (c.recovery.checked !== v.alerts.on_recovery) changes["alerts.on_recovery"] = c.recovery.checked;
+    const hooks = c.webhooks.value.split("\n").map(s => s.trim()).filter(Boolean);
+    if (hooks.join("\n") !== v.alerts.webhooks.join("\n")) changes["alerts.webhooks"] = hooks;
+    const cmd = c.command.value.trim();
+    if (cmd !== (v.alerts.command || "")) changes["alerts.command"] = cmd || null;
+    if (c.updates.checked !== v.check_updates) changes.check_updates = c.updates.checked;
+    if (c.publicDns.checked !== !!v.public_dns) changes.public_dns = c.publicDns.checked ? "https://1.1.1.1/dns-query" : "";
+    if (c.listen.value.trim() !== v.listen) changes.listen = c.listen.value.trim();
+    const nowIgnored = siteSwitches.filter(([, sw]) => !sw.checked).map(([h]) => h.toLowerCase()).sort();
+    if (nowIgnored.join() !== [...ignored].sort().join()) changes.ignored = nowIgnored;
+    if (!Object.keys(changes).length) { settingsDlg.close(); return; }
+    save.classList.add("busy");
+    try { const r = await act("api/config", { changes }); toast(r.message); settingsDlg.close(); setTimeout(loadStatus, 1500); }
+    catch (e) { toast(`Not saved: ${e.message}`, true); }
+    finally { save.classList.remove("busy"); }
+  });
+
+  out.forEach((node, i) => node.style.setProperty("--i", i));
+  body.classList.remove("quiet");
+  body.replaceChildren(...out);
+  body.scrollTop = 0;
+  if (!settingsDlg.open) settingsDlg.showModal();
 }
 
 const VERB = { down: "went down", healthy: "came back", degraded: "started struggling", unknown: "changed" };
@@ -857,9 +1329,9 @@ async function loadTraffic() {
   trafficTimer = setTimeout(loadTraffic, ((traffic && traffic.interval_secs) || 2) * 1000);
 }
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadStatus(); loadTraffic(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadStatus(); loadTraffic(); loadResources(); } });
 let resizing = 0;
-addEventListener("resize", () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (traffic) renderTraffic(); if (openId) renderSheet(false); }); });
+addEventListener("resize", () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (traffic) renderTraffic(); if (usage) renderResources(); if (openId) renderSheet(false); }); });
 
 // The floating bar highlights the section in view.
 const links = [...document.querySelectorAll(".nav a")];
@@ -876,6 +1348,10 @@ for (const a of links) a.addEventListener("click", e => { e.preventDefault(); do
 const wanted = decodeURIComponent((location.hash.match(/^#site=(.+)$/) || [])[1] || "");
 loadStatus().then(() => { if (wanted && snap && snap.hosts.some(h => h.report.id === wanted)) openSheet(wanted); });
 loadTraffic();
+loadResources();
+loadUpdate();
+setInterval(() => { if (!document.hidden) loadUpdate(); }, 10 * 60 * 1000);
+if (location.hash === "#settings") openSettings();
 </script>
 </body>
 </html>
