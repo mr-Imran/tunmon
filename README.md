@@ -1,0 +1,166 @@
+# tunmon
+
+[![ci](https://github.com/mr-Imran/tunmon/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-Imran/tunmon/actions/workflows/ci.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Monitors your tunnelled hostnames and tells you **why** each one is or isn't working.
+
+```
+$ tunmon doctor
+Connectors
+  ● cloudflared tunnel 3f6c1d2e · 4 edge connections · fra08 ams04 · pid 4182 · cloudflared-app.service
+
+Hostnames
+  ● HEALTHY   app.example.com → http://localhost:3000  HTTP 200 · 120 ms
+  ✖ DOWN      api.example.com → http://localhost:5000  HTTP 502 · 334 ms
+      nothing is listening on port 5000 (origin http://localhost:5000)
+      ✔ connector cloudflared has 4 edge connections via fra08, ams04 (pid 4182, cloudflared-app.service)
+      ✔ dns       172.64.80.1, 104.16.132.229 (Cloudflare)  232 ms
+      ✔ tcp       connected to 172.64.80.1:443  5 ms
+      ✔ tls       valid certificate from Google Trust Services, 63 days left  9 ms
+      ✖ edge      HTTP 502  334 ms
+      ✖ origin    http://localhost:5000 refused the connection: nothing is listening on port 5000
+      fix: Start the service that should be on http://localhost:5000, or correct the service URL for api.example.com in the tunnel config.
+```
+
+Linux only for now (x86_64 and ARM64, any distribution). No configuration is needed: tunmon finds your tunnels by itself.
+
+## Install
+
+```sh
+curl -fsSL https://github.com/mr-Imran/tunmon/releases/latest/download/install.sh | sh
+```
+
+That is the only step. It needs no sudo and installs nothing else: tunmon is one self-contained program. The installer:
+
+- downloads the build for your machine and verifies its checksum
+- puts `tunmon` in `~/.local/bin`
+- starts monitoring in the background (a systemd user service) that starts again at login
+- adds tunmon to your application menu
+- finds your tunnels and opens the window
+
+Running it again upgrades in place and keeps your settings. To remove everything: `tunmon uninstall` (add `--purge` to delete settings and history too).
+
+Without systemd (some containers, WSL), background monitoring is skipped; `tunmon gui` or `tunmon daemon` still work. The window uses Chrome, Chromium, Brave, Edge or Vivaldi if one is installed, and otherwise opens in your default browser.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `tunmon doctor [HOST...]` | Check every hostname once and explain what is wrong. `-v` shows every check, `--json` for scripts. Exits 0 when all are healthy, 1 otherwise. |
+| `tunmon list` | Show the tunnels and hostnames found on this machine. |
+| `tunmon watch` | Re-check continuously in the terminal. |
+| `tunmon daemon` | Monitor in the background: history, alerts, dashboard, metrics. |
+| `tunmon gui` | Open the dashboard in its own window. Starts monitoring itself if no daemon is running. `--install-launcher` adds tunmon to the application menu. |
+| `tunmon status` | Ask the running daemon for the current state, with uptime and traffic. |
+| `tunmon events` | Recent state changes. |
+| `tunmon forget HOST` | Stop tracking a hostname whose tunnel is gone. |
+| `tunmon service install` | Run the daemon as a systemd user service (`uninstall`, `status`). |
+| `tunmon config init` | Create `~/.config/tunmon/config.toml` with the defaults. |
+
+## What gets checked
+
+For every hostname, in the order a request travels:
+
+1. **connector**: is the tunnel client running, and connected to the edge?
+2. **dns**: does the hostname resolve, both locally and on public DNS, and does it point at the tunnel provider?
+3. **tcp** and **tls**: can the public endpoint be reached, and is its certificate valid and not about to expire?
+4. **edge**: what does a real request through the tunnel return, and how fast?
+5. **origin**: does the local service answer when asked directly?
+
+The first broken stage is reported as the cause, with a suggested fix. For example, a 502 from Cloudflare is reported as "nothing is listening on port 5000" when the origin refuses the connection, as "the service is returning HTTP 500" when the app itself fails, and as a likely `http://` vs `https://` mismatch when the app answers locally but not through the tunnel.
+
+## How tunnels are found
+
+- **cloudflared**: running processes are located through `/proc`, and their hostnames are read from the status endpoint every cloudflared serves on localhost. This works for tunnels managed in the Cloudflare dashboard, whose hostnames exist in no local file. `config.yml` is used as a fallback.
+- **ngrok**: the agent's local API (`127.0.0.1:4040`).
+- **Anything else**: add `[[target]]` entries to the config.
+
+Hostnames are remembered, so when a tunnel client stops, its hostnames are reported as down with the service to restart, instead of silently disappearing. They are dropped after `forget_after_days`, or with `tunmon forget`.
+
+## The daemon
+
+`tunmon daemon` checks every 30 seconds and serves, on `127.0.0.1:7878`:
+
+- `/` a live dashboard with a bandwidth chart; opening a site shows its response times over the day, where the time goes, every check on the path, its certificate, addresses, tunnel and history
+- `/api/status`, `/api/traffic`, `/api/site?host=…`, `/api/events`, `/api/history?host=…` JSON
+- `/metrics` for Prometheus
+
+A hostname changes state only after `fail_threshold` bad rounds in a row (default 2), so one dropped request does not page anyone. Recovery is reported immediately.
+
+Alerts fire when a hostname goes down and when it recovers:
+
+- desktop notification (`notify-send`)
+- webhooks: Slack, Discord, or any endpoint that accepts JSON
+- a shell command, with `TUNMON_HOST`, `TUNMON_STATE`, `TUNMON_PREVIOUS`, `TUNMON_CAUSE`, `TUNMON_SUMMARY` and `TUNMON_HINT` set
+
+## Traffic
+
+The daemon samples each cloudflared connector every 2 seconds while the dashboard is open, and every 30 seconds otherwise, and reports:
+
+- **bandwidth**: bytes per second coming in (requests, uploads) and going out (responses), plus requests per second
+- **counters**: bytes and requests over the last 24 hours, and exact totals since each connector started
+
+Things to know:
+
+- Numbers are **per connector, not per hostname**. cloudflared does not report traffic per hostname; a tunnel serving seven hostnames gives one combined figure.
+- Byte counts need the QUIC protocol, cloudflared's default. A tunnel forced to HTTP/2 reports requests only.
+- The 24-hour figures cover the time the daemon was running. Totals since connector start come from cloudflared and are always complete.
+- tunmon's own checks are part of the traffic: one request per hostname per round.
+- ngrok traffic is not collected yet.
+
+## The window
+
+`tunmon gui` shows the dashboard as a desktop window, using an installed Chrome, Chromium, Brave, Edge or Vivaldi in app mode with its own profile. Without one of those it opens a tab in the default browser. If the daemon is not running, monitoring runs inside the window's process and stops when you close it; use `tunmon service install` to keep monitoring in the background.
+
+## Footprint
+
+Measured on a machine with 3 connectors and 11 hostnames, at the default 30-second interval: about 0.2% of one CPU core, 13 MB of memory, one thread. The dashboard stops polling while its window is hidden.
+
+## Configuration
+
+Optional. See [config.example.toml](config.example.toml) for every key. Common uses:
+
+```toml
+[alerts]
+webhooks = ["https://hooks.slack.com/services/…"]
+
+# Check a health endpoint instead of /
+[[target]]
+hostname = "api.example.com"
+path = "/health"
+expect_status = [200]
+
+# Stop monitoring a hostname
+[[target]]
+hostname = "scratch.example.com"
+ignore = true
+```
+
+Restart the daemon after changing the config.
+
+## Privacy
+
+Checks are plain GET requests to your own hostnames and local services. To tell a missing DNS record from a local resolver problem, hostnames are also looked up through Cloudflare's public DNS (`1.1.1.1`); set `public_dns = ""` to turn that off. History is stored in `~/.local/share/tunmon/tunmon.db`.
+
+## Development
+
+```sh
+cargo test
+cargo run -- doctor -v
+```
+
+Release builds are fully static (musl), so they run on any Linux regardless of its C library. Pushing a tag such as `v0.1.0` makes GitHub Actions build both architectures and publish them with `install.sh`. To build one locally:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo install cargo-zigbuild   # needs zig on PATH
+cargo zigbuild --release --target x86_64-unknown-linux-musl
+```
+
+## Contributing
+
+Contributions are welcome: bug reports, new diagnosis rules, support for more tunnel tools (Tailscale Funnel, frp, SSH tunnels), and ports to macOS and Windows. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
+
+## License
+
+[MIT](LICENSE)

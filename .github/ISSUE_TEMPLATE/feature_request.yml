@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest a new check, tunnel tool, platform or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, or what does tunmon not tell you today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How you would like it to work.

@@ -1,0 +1,40 @@
+# tunmon configuration. Every key is optional; these are the defaults.
+
+interval_secs = 30        # seconds between check rounds
+timeout_secs = 10         # per-request timeout
+fail_threshold = 2        # bad rounds in a row before a host counts as down
+listen = "127.0.0.1:7878" # dashboard, JSON API and Prometheus /metrics
+public_dns = "https://1.1.1.1/dns-query"  # second-opinion resolver; "" disables
+slow_ms = 3000            # slower responses are reported as degraded
+cert_warn_days = 14       # warn when a certificate is this close to expiry
+retention_days = 14       # check history kept this long
+forget_after_days = 7     # drop hostnames whose connector has been gone this long
+traffic_interval_secs = 2 # how often the daemon samples bandwidth
+
+[discovery]
+cloudflared = true
+ngrok = true
+ngrok_api = "http://127.0.0.1:4040"
+
+[alerts]
+desktop = true            # notify-send
+webhooks = []             # Slack, Discord or any endpoint accepting JSON
+# command = "logger -t tunmon \"$TUNMON_HOST is $TUNMON_STATE: $TUNMON_SUMMARY\""
+on_degraded = false
+on_recovery = true
+
+# Override how a discovered hostname is checked:
+# [[target]]
+# hostname = "api.example.com"
+# path = "/health"
+# expect_status = [200]
+
+# Stop monitoring a discovered hostname:
+# [[target]]
+# hostname = "scratch.example.com"
+# ignore = true
+
+# Monitor a hostname tunmon cannot discover (origin is optional):
+# [[target]]
+# hostname = "other.example.com"
+# origin = "http://localhost:9000"

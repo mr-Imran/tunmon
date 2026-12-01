@@ -1,0 +1,31 @@
+name: Bug report
+description: tunmon gave a wrong answer, crashed, or did not find a tunnel
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What tunmon said or did, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: "`tunmon doctor -v` for the affected hostname. Replace real hostnames, IPs and tunnel IDs with placeholders."
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: tunmon version
+      description: "`tunmon --version`"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, and the tunnel tool and version (for example Ubuntu 24.04, cloudflared 2026.10.1)
+    validations:
+      required: true
