@@ -1,5 +1,10 @@
+pub mod caddy;
 pub mod cloudflared;
+pub mod frp;
+pub mod localtunnel;
+pub mod nginx;
 pub mod ngrok;
+pub mod tailscale;
 
 use crate::config::Config;
 use crate::model::{Connector, Route};
@@ -30,6 +35,40 @@ pub async fn discover(cfg: &Config, store: Option<&Store>) -> Discovery {
     if cfg.discovery.ngrok {
         ngrok::discover(&cfg.discovery.ngrok_api, &mut d).await;
     }
+    let dc = &cfg.discovery;
+    let mut names = Vec::new();
+    for (on, list) in [
+        (dc.tailscale, &["tailscaled"][..]),
+        (dc.frp, &["frpc"][..]),
+        (dc.localtunnel, &["node", "lt"][..]),
+        (dc.caddy, &["caddy"][..]),
+        (dc.nginx, &["nginx"][..]),
+    ] {
+        if on {
+            names.extend_from_slice(list);
+        }
+    }
+    if !names.is_empty() {
+        // One pass over /proc serves every provider below.
+        let procs = tokio::task::spawn_blocking(move || util::procs_named(&names)).await.unwrap_or_default();
+        if dc.tailscale {
+            tailscale::discover(&procs, &mut d).await;
+        }
+        if dc.frp {
+            frp::discover(&procs, &mut d).await;
+        }
+        if dc.localtunnel {
+            localtunnel::discover(&procs, &mut d);
+        }
+        // Web servers last: when a tunnel already covers a hostname, the
+        // tunnel is how visitors reach it.
+        if dc.caddy {
+            caddy::discover(&dc.caddy_api, &procs, &mut d).await;
+        }
+        if dc.nginx {
+            nginx::discover(&procs, &mut d);
+        }
+    }
     dedupe(&mut d);
     if let Some(store) = store {
         merge_remembered(&mut d, store, cfg.forget_after_days.saturating_mul(86_400), util::now());
@@ -37,6 +76,18 @@ pub async fn discover(cfg: &Config, store: Option<&Store>) -> Discovery {
     apply_targets(&mut d, cfg);
     d.routes.sort_by(|a, b| a.hostname.cmp(&b.hostname).then(a.id().cmp(&b.id())));
     d
+}
+
+/// A hostname that could be reached from the internet: has a dot, no
+/// wildcard or regex, and is not an IP address or a local-only name.
+pub(crate) fn public_name(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    const LOCAL: &[&str] = &[".local", ".localhost", ".lan", ".internal", ".test", ".home.arpa", ".invalid", ".example", ".home"];
+    !h.is_empty()
+        && h.contains('.')
+        && !h.contains(['*', '~', '$', '/', ':'])
+        && h.parse::<std::net::IpAddr>().is_err()
+        && !LOCAL.iter().any(|s| h.ends_with(s))
 }
 
 fn dedupe(d: &mut Discovery) {
@@ -84,7 +135,9 @@ fn merge_remembered(d: &mut Discovery, store: &Store, forget_after: u64, now: u6
 
     for route in d.routes.iter().filter(|r| r.source == "discovered" && !r.ephemeral) {
         if let Some(conn) = d.connector(route.connector_key.as_ref()) {
-            if conn.tunnel_id.is_some() {
+            // Keys of cloudflared processes without a tunnel id change on
+            // every restart, so those cannot be recognised later.
+            if conn.tunnel_id.is_some() || conn.provider != "cloudflared" {
                 let _ = store.remember(route, conn, now);
             }
         }
@@ -176,6 +229,16 @@ mod tests {
         merge_remembered(&mut second, &store, 1000, 110);
         assert_eq!(second.routes.len(), 1);
         assert_eq!(store.known_routes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn public_names() {
+        for ok in ["app.example.com", "xn--54b7fta0cc.xn--54b7fta0cc", "box.tail1234.ts.net"] {
+            assert!(public_name(ok), "{ok}");
+        }
+        for no in ["localhost", "_", "*.example.com", "~^app", "10.0.0.1", "nas.local", "app.test", "intranet", ""] {
+            assert!(!public_name(no), "{no}");
+        }
     }
 
     #[test]

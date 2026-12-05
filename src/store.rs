@@ -261,6 +261,27 @@ impl Store {
         Ok((row.0 as u64, row.1 as u64, row.2 as u64, row.3 as u64))
     }
 
+    /// When traffic for this key was first recorded.
+    pub fn traffic_first(&self, connector: &str) -> Result<Option<u64>> {
+        let ts: Option<i64> =
+            self.db().query_row("SELECT MIN(ts) FROM traffic WHERE connector = ?1", [connector], |r| r.get(0))?;
+        Ok(ts.map(|t| t as u64))
+    }
+
+    /// `(hour, bytes in + out, requests)` per hour in `[since, until)`;
+    /// hours without traffic are missing.
+    pub fn traffic_hourly(&self, connector: &str, since: u64, until: u64) -> Result<Vec<(u64, u64, u64)>> {
+        let db = self.db();
+        let mut stmt = db.prepare_cached(
+            "SELECT ts / 3600, SUM(rx + tx), SUM(requests) FROM traffic
+             WHERE connector = ?1 AND ts >= ?2 AND ts < ?3 GROUP BY ts / 3600",
+        )?;
+        let rows = stmt.query_map(params![connector, since as i64, until as i64], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn remember(&self, route: &Route, connector: &Connector, now: u64) -> Result<()> {
         self.db().execute(
             "INSERT INTO routes (id, route, connector, last_seen) VALUES (?1, ?2, ?3, ?4)
@@ -399,6 +420,19 @@ mod tests {
         assert_eq!(s.traffic_sum("t1", 0).unwrap(), (30, 300, 3, 1));
         assert_eq!(s.traffic_sum("t1", 150).unwrap(), (20, 200, 2, 1));
         assert_eq!(s.traffic_sum("nobody", 0).unwrap(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn hourly_traffic() {
+        let s = Store::in_memory();
+        s.record_traffic(3600, "k", 10, 5, 2, 0).unwrap();
+        s.record_traffic(3700, "k", 1, 1, 1, 0).unwrap();
+        s.record_traffic(3 * 3600 + 5, "k", 100, 0, 0, 0).unwrap();
+        s.record_traffic(3700, "other", 999, 0, 0, 0).unwrap();
+        assert_eq!(s.traffic_first("k").unwrap(), Some(3600));
+        assert_eq!(s.traffic_first("none").unwrap(), None);
+        assert_eq!(s.traffic_hourly("k", 0, 4 * 3600).unwrap(), vec![(1, 17, 3), (3, 100, 0)]);
+        assert_eq!(s.traffic_hourly("k", 0, 3 * 3600).unwrap().len(), 1);
     }
 
     #[test]

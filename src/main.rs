@@ -12,6 +12,7 @@ mod resources;
 mod server;
 mod service;
 mod setup;
+mod sockdiag;
 mod store;
 mod traffic;
 mod update;

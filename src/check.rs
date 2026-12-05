@@ -346,9 +346,11 @@ impl Checker {
                 Some(c) => match c.ready_connections {
                     Some(0) => ConnectorFact::NoEdge,
                     Some(n) => ConnectorFact::Ready(n),
-                    // ngrok's agent API only lists tunnels that are established.
-                    None if c.provider == "ngrok" => ConnectorFact::Ready(1),
-                    None => ConnectorFact::Opaque,
+                    // cloudflared always reports its edge connections; when it
+                    // does not, its status endpoint was out of reach. Other
+                    // providers have no such count: running is all there is.
+                    None if c.provider == "cloudflared" => ConnectorFact::Opaque,
+                    None => ConnectorFact::Ready(1),
                 },
             },
             edge_skipped: route.edge_skip_reason().map(str::to_string),

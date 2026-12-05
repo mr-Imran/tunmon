@@ -38,6 +38,12 @@ pub struct Discovery {
     pub cloudflared: bool,
     pub ngrok: bool,
     pub ngrok_api: String,
+    pub tailscale: bool,
+    pub frp: bool,
+    pub localtunnel: bool,
+    pub caddy: bool,
+    pub caddy_api: String,
+    pub nginx: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -51,6 +57,12 @@ pub struct Alerts {
     pub command: Option<String>,
     pub on_degraded: bool,
     pub on_recovery: bool,
+    /// Alert when a site's responses stay slower than this (0 turns it off)...
+    pub slow_alert_ms: u64,
+    /// ...for at least this many minutes.
+    pub slow_alert_minutes: u64,
+    /// Alert when traffic reaches this many times its usual level (0 turns it off).
+    pub traffic_spike_factor: u64,
 }
 
 /// Adds a hostname by hand, or overrides how a discovered one is checked.
@@ -88,13 +100,32 @@ impl Default for Config {
 
 impl Default for Discovery {
     fn default() -> Self {
-        Discovery { cloudflared: true, ngrok: true, ngrok_api: "http://127.0.0.1:4040".into() }
+        Discovery {
+            cloudflared: true,
+            ngrok: true,
+            ngrok_api: "http://127.0.0.1:4040".into(),
+            tailscale: true,
+            frp: true,
+            localtunnel: true,
+            caddy: true,
+            caddy_api: "http://localhost:2019".into(),
+            nginx: true,
+        }
     }
 }
 
 impl Default for Alerts {
     fn default() -> Self {
-        Alerts { desktop: true, webhooks: Vec::new(), command: None, on_degraded: false, on_recovery: true }
+        Alerts {
+            desktop: true,
+            webhooks: Vec::new(),
+            command: None,
+            on_degraded: false,
+            on_recovery: true,
+            slow_alert_ms: 2000,
+            slow_alert_minutes: 5,
+            traffic_spike_factor: 10,
+        }
     }
 }
 
@@ -132,6 +163,10 @@ impl Config {
         cfg.timeout_secs = cfg.timeout_secs.clamp(1, 120);
         cfg.fail_threshold = cfg.fail_threshold.max(1);
         cfg.traffic_interval_secs = cfg.traffic_interval_secs.clamp(1, 60);
+        cfg.alerts.slow_alert_minutes = cfg.alerts.slow_alert_minutes.clamp(1, 1440);
+        if cfg.alerts.traffic_spike_factor == 1 {
+            cfg.alerts.traffic_spike_factor = 2;
+        }
         cfg
     }
 
@@ -163,6 +198,12 @@ check_updates = true      # look for a new tunmon release once a day (asks GitHu
 cloudflared = true
 ngrok = true
 ngrok_api = "http://127.0.0.1:4040"
+tailscale = true          # Tailscale Funnel
+frp = true                # frpc and its config file
+localtunnel = true        # lt --subdomain ...
+caddy = true              # reverse-proxied sites, from Caddy's admin API
+caddy_api = "http://localhost:2019"
+nginx = true              # reverse-proxied sites, from nginx's config files
 
 [alerts]
 desktop = true            # notify-send
@@ -170,6 +211,9 @@ webhooks = []             # Slack, Discord or any endpoint accepting JSON
 # command = "logger -t tunmon \"$TUNMON_HOST is $TUNMON_STATE: $TUNMON_SUMMARY\""
 on_degraded = false
 on_recovery = true
+slow_alert_ms = 2000      # alert when responses stay slower than this...
+slow_alert_minutes = 5    # ...for this many minutes (slow_alert_ms = 0 turns it off)
+traffic_spike_factor = 10 # alert when traffic is this many times its usual level (0 = off)
 
 # Override how a discovered hostname is checked:
 # [[target]]

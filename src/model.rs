@@ -104,10 +104,14 @@ pub struct Route {
 
 impl Route {
     pub fn id(&self) -> String {
-        let host = if self.hostname.is_empty() { "(catch-all)" } else { &self.hostname };
+        let host = match (self.hostname.as_str(), self.port) {
+            ("", _) => "(catch-all)".to_string(),
+            (h, Some(p)) => format!("{h}:{p}"),
+            (h, None) => h.to_string(),
+        };
         match &self.path {
             Some(p) => format!("{host} [{p}]"),
-            None => host.to_string(),
+            None => host,
         }
     }
 

@@ -375,6 +375,7 @@
       </div>
     </div>
     <p id="day"></p>
+    <div id="by-site" class="box procs" hidden></div>
   </section>
 
   <section id="sites-section">
@@ -461,7 +462,7 @@ const word = n => WORDS[n] || String(n);
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
 const sentence = s => { s = cap(s.trim()); return /[.!?]$/.test(s) ? s : s + "."; };
 const plural = (n, one, many) => n === 1 ? one : many;
-const unit = (n, one) => `${n} ${plural(n, one, one + "s")}`;
+const unit = (n, one, many) => `${n} ${plural(n, one, many || one + "s")}`;
 const ago = s => s < 8 ? "just now" : s < 60 ? `${s} seconds ago` : s < 3600 ? `${unit(Math.floor(s / 60), "minute")} ago`
   : s < 86400 ? `${unit(Math.floor(s / 3600), "hour")} ago` : `${unit(Math.floor(s / 86400), "day")} ago`;
 const span = s => s < 60 ? "under a minute" : s < 3600 ? unit(Math.floor(s / 60), "minute") : s < 86400 ? unit(Math.floor(s / 3600), "hour") : unit(Math.floor(s / 86400), "day");
@@ -695,6 +696,8 @@ function renderTunnels() {
     set(x.label, c.unit || c.provider);
     const bits = [];
     if (!c.running) bits.push("not running");
+    else if (c.ready_connections != null && c.provider === "frp") bits.push(`${unit(c.ready_connections, "proxy", "proxies")} up`);
+    else if (c.ready_connections != null && c.provider === "tailscale") bits.push(c.ready_connections ? "connected" : "not connected");
     else if (c.ready_connections != null) bits.push(`${c.ready_connections} connections to the edge`);
     else bits.push("running");
     if (c.edge_locations.length) bits.push(`via ${c.edge_locations.join(", ")}`);
@@ -706,6 +709,46 @@ function renderTunnels() {
     const v = t ? [b ? fmtRate(t.rx_rate) : "n/a", b ? fmtRate(t.tx_rate) : "n/a", fmtRps(t.req_rate),
       b ? fmtBytes(t.last_24h.rx_bytes) : "n/a", b ? fmtBytes(t.last_24h.tx_bytes) : "n/a", fmtCount(t.last_24h.requests)] : ["–", "–", "–", "–", "–", "–"];
     x.values.forEach((node, i) => set(node, v[i]));
+  });
+}
+
+// Bandwidth per site, measured on the connections to each site's app.
+function renderBySite() {
+  const box = $("by-site"), list = traffic.sites || [];
+  box.hidden = !list.length;
+  if (!list.length) return;
+  const most = Math.max(1, ...list.map(s => s.rx_rate + s.tx_rate));
+  const rows = [{ head: true }, ...list];
+  sync(box, rows, r => r.head ? "head" : r.key, r => {
+    if (r.head) {
+      const wrap = el("div");
+      wrap.append(el("h4", null, "By site"));
+      const head = el("div", "proc proc-head");
+      head.append(el("span", null, ""), el("span", null, "Busiest right now"), el("span", null, "Coming in"), el("span", null, "Going out"), el("span", "age", "Last day"));
+      wrap.append(head);
+      return wrap;
+    }
+    const row = el("div", "proc"), who = el("div", "who"), name = el("b"), sub = el("small");
+    who.append(name, sub);
+    const bar = el("div", "cpu"), meter = el("div", "meter"), fill = el("i"), pct = el("span");
+    meter.append(fill); bar.append(meter, pct);
+    const rin = el("span", "n"), rout = el("span", "n"), day = el("span", "n age");
+    row.append(who, bar, rin, rout, day);
+    row._s = { name, sub, fill, pct, rin, rout, day };
+    return row;
+  }, (row, r) => {
+    if (r.head) return;
+    const x = row._s, now = r.rx_rate + r.tx_rate;
+    set(x.name, r.hostnames.length > 2 ? `${r.hostnames.slice(0, 2).join(", ")} +${r.hostnames.length - 2}` : r.hostnames.join(", "));
+    const sub = [r.label];
+    if (r.hostnames.length > 1) sub.push("one app, shared");
+    if (r.active_requests) sub.push(unit(r.active_requests, "open connection"));
+    set(x.sub, sub.join(" · "));
+    x.fill.style.width = `${now / most * 100}%`;
+    set(x.pct, now ? fmtRate(now) : "idle");
+    set(x.rin, fmtRate(r.rx_rate));
+    set(x.rout, fmtRate(r.tx_rate));
+    set(x.day, fmtBytes(r.last_24h.rx_bytes + r.last_24h.tx_bytes));
   });
 }
 
@@ -939,12 +982,31 @@ async function openSettings() {
   c.recovery = toggle(v.alerts.on_recovery);
   c.webhooks = el("textarea"); c.webhooks.value = v.alerts.webhooks.join("\n"); c.webhooks.placeholder = "https://hooks.slack.com/services/…"; c.webhooks.spellcheck = false;
   c.command = text(v.alerts.command, "notify-send \"$TUNMON_HOST is $TUNMON_STATE\"");
+  c.slowAlert = number(v.alerts.slow_alert_ms, 0, 60000, 100);
+  c.slowMins = number(v.alerts.slow_alert_minutes, 1, 1440);
+  c.spike = number(v.alerts.traffic_spike_factor, 0, 1000);
   out.push(panel("Alerts",
     field("Desktop notifications", "Pop up a notification on this computer.", c.desktop),
     field("Tell me when a site struggles", "Off: only alert when a site goes fully down.", c.degraded),
     field("Tell me when it comes back", "Send a second alert when a site recovers.", c.recovery),
+    field("Slow-site alert above (ms)", "Alert when a site keeps answering slower than this. 0 turns it off.", c.slowAlert),
+    field("…for at least (minutes)", "A slow spell shorter than this stays quiet.", c.slowMins),
+    field("Traffic spike alert (× usual)", "Alert when a tunnel or site gets this many times its usual traffic in five minutes. tunmon learns what is usual over the first day. 0 turns it off.", c.spike),
     field("Webhooks", "One address per line. Slack and Discord get a formatted message; anything else gets JSON.", c.webhooks, true),
     field("Run a command", "Runs on every alert with TUNMON_HOST, TUNMON_STATE, TUNMON_CAUSE, TUNMON_SUMMARY and TUNMON_HINT set. Leave empty for none.", c.command, true)));
+
+  const finders = [];
+  const findPanel = panel("Where to look");
+  for (const [k, name, help] of [
+    ["cloudflared", "Cloudflare Tunnel", "cloudflared, through its local metrics server."],
+    ["ngrok", "ngrok", "The ngrok agent's local API."],
+    ["tailscale", "Tailscale Funnel", "Sites tailscale shares publicly with funnel."],
+    ["frp", "frp", "frpc and its config file."],
+    ["localtunnel", "localtunnel", "lt, when started with a fixed --subdomain."],
+    ["caddy", "Caddy", "Reverse-proxied sites, from Caddy's admin API."],
+    ["nginx", "nginx", "Reverse-proxied sites, from nginx's config files."],
+  ]) { const sw = toggle(v.discovery[k]); finders.push([k, sw]); findPanel.append(field(name, help, sw)); }
+  out.push(findPanel);
 
   const ignored = new Set(d.ignored.map(h => h.toLowerCase()));
   const hosts = [...new Set([...(snap ? snap.hosts.map(h => h.report.hostname || h.report.id) : []), ...d.ignored])].filter(Boolean).sort();
@@ -1019,6 +1081,10 @@ async function openSettings() {
     if (c.desktop.checked !== v.alerts.desktop) changes["alerts.desktop"] = c.desktop.checked;
     if (c.degraded.checked !== v.alerts.on_degraded) changes["alerts.on_degraded"] = c.degraded.checked;
     if (c.recovery.checked !== v.alerts.on_recovery) changes["alerts.on_recovery"] = c.recovery.checked;
+    num(c.slowAlert, "alerts.slow_alert_ms", v.alerts.slow_alert_ms);
+    num(c.slowMins, "alerts.slow_alert_minutes", v.alerts.slow_alert_minutes);
+    num(c.spike, "alerts.traffic_spike_factor", v.alerts.traffic_spike_factor);
+    for (const [k, sw] of finders) if (sw.checked !== v.discovery[k]) changes[`discovery.${k}`] = sw.checked;
     const hooks = c.webhooks.value.split("\n").map(s => s.trim()).filter(Boolean);
     if (hooks.join("\n") !== v.alerts.webhooks.join("\n")) changes["alerts.webhooks"] = hooks;
     const cmd = c.command.value.trim();
@@ -1043,11 +1109,13 @@ async function openSettings() {
 }
 
 const VERB = { down: "went down", healthy: "came back", degraded: "started struggling", unknown: "changed" };
+// Alerts that are not an up/down change.
+const NOTICE = { slow_response: "got slow", fast_again: "is quick again", traffic_spike: "had a traffic spike", traffic_normal: "traffic is back to normal" };
 function eventRow(e, withHost) {
   const li = el("li"), body = el("div"), when = el("time");
-  const text = el("div");
+  const text = el("div"), notice = NOTICE[e.cause], verb = notice || VERB[e.to];
   if (withHost) text.append(el("span", "mono", e.host), document.createTextNode(" "));
-  text.append(document.createTextNode(`${withHost ? VERB[e.to] : cap(VERB[e.to])}${e.to === "healthy" ? "." : `: ${e.summary}.`}`));
+  text.append(document.createTextNode(`${withHost ? verb : cap(verb)}${e.to === "healthy" && !notice ? "." : `: ${e.summary}.`}`));
   body.append(when, text);
   li.append(el("span", `dot ${TONE[e.to]}`), body);
   li._when = when;
@@ -1058,7 +1126,7 @@ function renderEvents(events) {
   const now = Math.floor(Date.now() / 1000), box = $("events");
   if (!events.length) { box._rows = null; box.replaceChildren(el("li", "none", "Nothing has changed since tunmon started watching.")); return; }
   if (!box._rows) box.replaceChildren();
-  sync(box, events, e => `${e.ts}|${e.host}|${e.to}`, e => eventRow(e, true), (li, e) => set(li._when, cap(ago(Math.max(0, now - e.ts)))));
+  sync(box, events, e => `${e.ts}|${e.host}|${e.to}|${e.cause}`, e => eventRow(e, true), (li, e) => set(li._when, cap(ago(Math.max(0, now - e.ts)))));
 }
 
 function renderTraffic() {
@@ -1089,6 +1157,7 @@ function renderTraffic() {
     label: `Coming in ${fmtRate(t.rx_rate)}, going out ${fmtRate(t.tx_rate)} right now.`,
   });
   renderTunnels();
+  renderBySite();
 }
 
 // Smallest 1/2/5 x 10^k at or above v, so the axis ends on a round number.
@@ -1252,6 +1321,13 @@ function renderSheet(animate) {
   fact("Local service", r.service ? `${r.service}${r.origin_status ? ` (answers HTTP ${r.origin_status})` : ""}` : "");
   fact("Tunnel", conn ? [conn.unit || conn.provider, conn.ready_connections != null ? `${conn.ready_connections} connections` : "", conn.edge_locations.length ? `via ${conn.edge_locations.join(", ")}` : ""].filter(Boolean).join(" · ") : "");
   fact("Tunnel ID", conn && conn.tunnel_id ? conn.tunnel_id : "");
+  const st2 = traffic && (traffic.sites || []).find(s => s.hostnames.includes(r.id));
+  if (st2) {
+    fact("Traffic now", `${fmtRate(st2.rx_rate)} in, ${fmtRate(st2.tx_rate)} out`);
+    fact("Traffic, last day", `${fmtBytes(st2.last_24h.rx_bytes)} in, ${fmtBytes(st2.last_24h.tx_bytes)} out`);
+    const others = st2.hostnames.filter(h => h !== r.id);
+    fact("Shares its app with", others.join(", "));
+  }
   fact("Provider", r.provider);
   fact("How it was found", { discovered: "Found automatically", remembered: "Remembered from an earlier run", manual: "Added in the config file" }[r.source] || r.source);
   fact("Reason code", r.cause);
