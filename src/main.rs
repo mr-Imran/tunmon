@@ -419,8 +419,8 @@ pub(crate) async fn run_gui(cfg: Arc<Config>, config_path: PathBuf) -> Result<()
     }
 
     match (gui::open(&url)?, own_daemon) {
-        (Some(mut window), daemon) => {
-            let closed = tokio::task::spawn_blocking(move || window.wait());
+        (Some(window), daemon) => {
+            let closed = tokio::task::spawn_blocking(move || gui::wait_closed(window));
             match daemon {
                 Some(mut task) => {
                     println!(
@@ -431,6 +431,10 @@ pub(crate) async fn run_gui(cfg: Arc<Config>, config_path: PathBuf) -> Result<()
                         _ = &mut task => {}
                     }
                     task.abort();
+                    // The thread waiting for the window cannot be cancelled,
+                    // and the runtime would wait for it: leave now, so a
+                    // stopped monitor never lingers behind an open window.
+                    std::process::exit(0);
                 }
                 None => {
                     let _ = closed.await;
