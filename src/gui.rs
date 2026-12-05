@@ -27,7 +27,7 @@ pub fn open(url: &str) -> Result<Option<Child>> {
     if let Some(browser) = APP_BROWSERS.iter().find_map(|b| in_path(b)) {
         // A dedicated profile keeps this window out of the user's normal
         // browser session, and makes the process live as long as the window.
-        let profile = util::data_dir().join("gui-profile");
+        let profile = profile_dir();
         std::fs::create_dir_all(&profile).with_context(|| format!("creating {}", profile.display()))?;
         let child = Command::new(&browser)
             .arg(format!("--app={url}"))
@@ -49,6 +49,39 @@ pub fn open(url: &str) -> Result<Option<Child>> {
         .spawn()
         .context("no browser found: install Chrome or Chromium, or open the dashboard URL yourself")?;
     Ok(None)
+}
+
+fn profile_dir() -> PathBuf {
+    util::data_dir().join("gui-profile")
+}
+
+/// The pid in Chrome's `SingletonLock`, a symlink to `<hostname>-<pid>`.
+fn lock_pid(target: &str) -> Option<u32> {
+    target.rsplit_once('-')?.1.parse().ok()
+}
+
+/// The browser process that owns the tunmon profile, if one is running.
+fn profile_owner() -> Option<u32> {
+    let target = std::fs::read_link(profile_dir().join("SingletonLock")).ok()?;
+    let pid = lock_pid(&target.to_string_lossy())?;
+    // A stale lock can name a pid that now belongs to something else.
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    // Chrome rewrites its arguments into one space-separated string.
+    let marker = format!("--user-data-dir={}", profile_dir().display());
+    String::from_utf8_lossy(&cmdline).replace('\0', " ").contains(&marker).then_some(pid)
+}
+
+/// Blocks until the dashboard window is closed. When a tunmon window is
+/// already open, Chrome passes the new one to that instance and the process
+/// we started exits at once; the window then lives in the existing one.
+pub fn wait_closed(mut window: Child) {
+    let _ = window.wait();
+    while let Some(pid) = profile_owner() {
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 pub fn desktop_entry(exe: &str) -> String {
@@ -94,6 +127,12 @@ pub fn install_launcher_for(exe: &std::path::Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn singleton_lock_target() {
+        assert_eq!(super::lock_pid("my-laptop-391751"), Some(391751));
+        assert_eq!(super::lock_pid("host"), None);
+    }
+
     #[test]
     fn launcher_runs_the_gui_command() {
         let text = super::desktop_entry("/home/me/My Apps/tunmon");
