@@ -5,7 +5,7 @@
 
 use super::Discovery;
 use crate::model::{Connector, Counters, Route};
-use crate::util;
+use crate::util::{self, arg_value, unit_from_cgroup};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -350,17 +350,6 @@ pub async fn fetch_counters(client: &reqwest::Client, metrics_addr: &str) -> Opt
     Some(parse_counters(&text))
 }
 
-fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    let prefix = format!("{flag}=");
-    args.iter().enumerate().find_map(|(i, a)| {
-        if a == flag {
-            args.get(i + 1).cloned()
-        } else {
-            a.strip_prefix(&prefix).map(str::to_string)
-        }
-    })
-}
-
 fn metrics_arg(args: &[String]) -> Option<SocketAddr> {
     let v = arg_value(args, "--metrics")?;
     let v = v.replace("localhost", "127.0.0.1");
@@ -373,14 +362,6 @@ fn loopback_if_unspecified(a: SocketAddr) -> SocketAddr {
         IpAddr::V6(ip) if ip.is_unspecified() => SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), a.port()),
         _ => a,
     }
-}
-
-/// `(unit, is_user_unit)` from a /proc/<pid>/cgroup line such as
-/// `0::/user.slice/user-1000.slice/user@1000.service/app.slice/foo.service`.
-fn unit_from_cgroup(text: &str) -> (Option<String>, bool) {
-    let path = text.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("");
-    let unit = path.rsplit('/').next().filter(|s| s.ends_with(".service") && !s.starts_with("user@"));
-    (unit.map(str::to_string), path.contains("/user@"))
 }
 
 fn scan_procs() -> Vec<Proc> {

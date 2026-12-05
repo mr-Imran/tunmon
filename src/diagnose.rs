@@ -378,11 +378,20 @@ pub fn diagnose(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config
             return down("connector_down", format!("{prog} is not running"), start_hint(conn, prog));
         }
         ConnectorFact::NoEdge => {
-            return down(
-                "connector_disconnected",
-                format!("{prog} is running but has no connection to the edge"),
-                "Check this machine's internet access and that outbound port 7844 (TCP and UDP) is allowed, then look at the connector's logs.",
-            );
+            let server = conn.and_then(|c| c.edge_locations.first()).map(String::as_str).unwrap_or("its server");
+            return match prog {
+                "frp" => down(
+                    "connector_disconnected",
+                    "frpc is running but none of its proxies are up",
+                    format!("frpc cannot register with {server}. Check serverAddr, the auth token and that frps is running there; the exact error is in frpc's log."),
+                ),
+                "tailscale" => down("connector_disconnected", "tailscale is not connected", "Run: tailscale up"),
+                _ => down(
+                    "connector_disconnected",
+                    format!("{prog} is running but has no connection to the edge"),
+                    "Check this machine's internet access and that outbound port 7844 (TCP and UDP) is allowed, then look at the connector's logs.",
+                ),
+            };
         }
         _ => {}
     }
@@ -410,10 +419,19 @@ fn steps(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config) -> Ve
             ConnectorFact::Ready(n) if c.ready_connections.is_some() => {
                 let via =
                     if c.edge_locations.is_empty() { String::new() } else { format!(" via {}", c.edge_locations.join(", ")) };
-                (Pass, format!("{} has {n} edge connections{via}{who}", c.provider))
+                let what = if c.provider == "frp" { "proxies up" } else { "edge connections" };
+                (Pass, format!("{} has {n} {what}{via}{who}", c.provider))
             }
             ConnectorFact::Ready(_) => (Pass, format!("{} is running{who}", c.provider)),
-            ConnectorFact::NoEdge => (Fail, format!("{} is running but has 0 edge connections{who}", c.provider)),
+            ConnectorFact::NoEdge => {
+                let what = match c.provider.as_str() {
+                    "frp" => "no proxies up",
+                    "tailscale" => "is not connected to the tailnet",
+                    _ => "0 edge connections",
+                };
+                let verb = if c.provider == "tailscale" { "" } else { "has " };
+                (Fail, format!("{} is running but {verb}{what}{who}", c.provider))
+            }
             ConnectorFact::NotRunning => {
                 let note = c.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
                 (Fail, format!("{} is not running{note}", c.provider))

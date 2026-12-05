@@ -10,11 +10,18 @@ cert_warn_days = 14       # warn when a certificate is this close to expiry
 retention_days = 14       # check history kept this long
 forget_after_days = 7     # drop hostnames whose connector has been gone this long
 traffic_interval_secs = 2 # how often the daemon samples bandwidth
+check_updates = true      # look for a new tunmon release once a day (asks GitHub)
 
 [discovery]
 cloudflared = true
 ngrok = true
 ngrok_api = "http://127.0.0.1:4040"
+tailscale = true          # Tailscale Funnel
+frp = true                # frpc and its config file
+localtunnel = true        # lt --subdomain ...
+caddy = true              # reverse-proxied sites, from Caddy's admin API
+caddy_api = "http://localhost:2019"
+nginx = true              # reverse-proxied sites, from nginx's config files
 
 [alerts]
 desktop = true            # notify-send
@@ -22,6 +29,9 @@ webhooks = []             # Slack, Discord or any endpoint accepting JSON
 # command = "logger -t tunmon \"$TUNMON_HOST is $TUNMON_STATE: $TUNMON_SUMMARY\""
 on_degraded = false
 on_recovery = true
+slow_alert_ms = 2000      # alert when responses stay slower than this...
+slow_alert_minutes = 5    # ...for this many minutes (slow_alert_ms = 0 turns it off)
+traffic_spike_factor = 10 # alert when traffic is this many times its usual level (0 = off)
 
 # Override how a discovered hostname is checked:
 # [[target]]

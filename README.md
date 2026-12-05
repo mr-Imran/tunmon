@@ -78,7 +78,14 @@ The first broken stage is reported as the cause, with a suggested fix. For examp
 
 - **cloudflared**: running processes are located through `/proc`, and their hostnames are read from the status endpoint every cloudflared serves on localhost. This works for tunnels managed in the Cloudflare dashboard, whose hostnames exist in no local file. `config.yml` is used as a fallback.
 - **ngrok**: the agent's local API (`127.0.0.1:4040`).
+- **Tailscale Funnel**: `tailscale serve status`. Only funnelled (public) entries are watched, not tailnet-only ones.
+- **frp**: each running `frpc`'s config file (TOML, YAML, JSON or the older INI), with live proxy state from frpc's admin API when `webServer.port` is set. HTTP(S) proxies with `customDomains` and TCP proxies with `remotePort` are watched; `subdomain` proxies need a `[[target]]`, because the full name is only known to the server.
+- **localtunnel**: `lt` processes started with `--subdomain`. Without one the address is random; add it as a `[[target]]`.
+- **Caddy**: reverse-proxied sites from the admin API (`localhost:2019`).
+- **nginx**: reverse-proxied sites from the running server's config, following `include`. Static sites, `server_name _`, IP addresses and local-only names (`.local`, `.lan`, `.internal`, `.test`) are skipped.
 - **Anything else**: add `[[target]]` entries to the config.
+
+When a tunnel and a web server both cover a hostname (cloudflared in front of nginx, say), it is listed once, under the tunnel. Each source can be turned off under `[discovery]` or in Settings.
 
 Hostnames are remembered, so when a tunnel client stops, its hostnames are reported as down with the service to restart, instead of silently disappearing. They are dropped after `forget_after_days`, or with `tunmon forget`.
 
@@ -92,7 +99,12 @@ Hostnames are remembered, so when a tunnel client stops, its hostnames are repor
 
 A hostname changes state only after `fail_threshold` bad rounds in a row (default 2), so one dropped request does not page anyone. Recovery is reported immediately.
 
-Alerts fire when a hostname goes down and when it recovers:
+Alerts fire when a hostname goes down and when it recovers, and also:
+
+- **slow sites**: when answers stay slower than `slow_alert_ms` (default 2000) for `slow_alert_minutes` (default 5). The alert says whether the app itself is slow or the delay is on the way to it.
+- **traffic spikes**: when a tunnel or a site gets `traffic_spike_factor` (default 10) times its usual traffic within five minutes. "Usual" is a busy hour of the past week, learned over the first day; quiet sites must also pass a minimum (1 MB or 50 requests in five minutes) so a handful of visits never counts.
+
+They are delivered by:
 
 - desktop notification (`notify-send`)
 - webhooks: Slack, Discord, or any endpoint that accepts JSON
@@ -107,11 +119,12 @@ The daemon samples each cloudflared connector every 2 seconds while the dashboar
 
 Things to know:
 
-- Numbers are **per connector, not per hostname**. cloudflared does not report traffic per hostname; a tunnel serving seven hostnames gives one combined figure.
+- **Per site**: tunmon reads the byte counters of every connection to each site's app from the kernel (the same source as `ss -ti`, readable by any user). Sites that point at the same app share one figure. Connections that open and close between two samples are missed, so short bursts read low; tunnels keep their connections to the app open, so this rarely matters. Sites behind a Unix socket or a container name cannot be measured.
+- Per connector, the numbers come from cloudflared itself and cover all of its sites together.
 - Byte counts need the QUIC protocol, cloudflared's default. A tunnel forced to HTTP/2 reports requests only.
 - The 24-hour figures cover the time the daemon was running. Totals since connector start come from cloudflared and are always complete.
 - tunmon's own checks are part of the traffic: one request per hostname per round.
-- ngrok traffic is not collected yet.
+- Per-connector traffic is only collected from cloudflared; the per-site figures work for every provider.
 
 ## The window
 

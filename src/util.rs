@@ -83,6 +83,79 @@ pub fn systemd_user_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("systemd/user")
 }
 
+/// A running process, as discovery sees it.
+#[derive(Clone, Debug, Default)]
+pub struct Proc {
+    pub pid: u32,
+    pub comm: String,
+    pub args: Vec<String>,
+    /// The systemd unit it runs under, and whether that is a user unit.
+    pub unit: Option<String>,
+    pub unit_user: bool,
+}
+
+impl Proc {
+    /// Value of the first of `flags` given as `--flag value` or `--flag=value`.
+    pub fn arg(&self, flags: &[&str]) -> Option<String> {
+        flags.iter().find_map(|f| arg_value(&self.args, f))
+    }
+
+    /// A path from the command line, resolved against the process's working directory.
+    pub fn path_arg(&self, flags: &[&str]) -> Option<PathBuf> {
+        let p = PathBuf::from(self.arg(flags)?);
+        if p.is_absolute() {
+            Some(p)
+        } else {
+            Some(self.cwd().unwrap_or_default().join(p))
+        }
+    }
+
+    pub fn cwd(&self) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok()
+    }
+}
+
+pub fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    let prefix = format!("{flag}=");
+    args.iter().enumerate().find_map(|(i, a)| {
+        if a == flag {
+            args.get(i + 1).cloned()
+        } else {
+            a.strip_prefix(&prefix).map(str::to_string)
+        }
+    })
+}
+
+/// `(unit, is_user_unit)` from a /proc/<pid>/cgroup line such as
+/// `0::/user.slice/user-1000.slice/user@1000.service/app.slice/foo.service`.
+pub fn unit_from_cgroup(text: &str) -> (Option<String>, bool) {
+    let path = text.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or("");
+    let unit = path.rsplit('/').next().filter(|s| s.ends_with(".service") && !s.starts_with("user@"));
+    (unit.map(str::to_string), path.contains("/user@"))
+}
+
+/// Processes whose name (`comm`) is one of `names`, in pid order.
+pub fn procs_named(names: &[&str]) -> Vec<Proc> {
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return out };
+    for entry in dir.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let base = entry.path();
+        let comm = std::fs::read_to_string(base.join("comm")).unwrap_or_default();
+        let comm = comm.trim();
+        if !names.contains(&comm) {
+            continue;
+        }
+        let args: Vec<String> = std::fs::read(base.join("cmdline"))
+            .map(|b| b.split(|c| *c == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect())
+            .unwrap_or_default();
+        let (unit, unit_user) = unit_from_cgroup(&std::fs::read_to_string(base.join("cgroup")).unwrap_or_default());
+        out.push(Proc { pid, comm: comm.to_string(), args, unit, unit_user });
+    }
+    out.sort_by_key(|p| p.pid);
+    out
+}
+
 // Published at https://www.cloudflare.com/ips/ ; these change very rarely.
 const CF_V4: &[([u8; 4], u8)] = &[
     ([173, 245, 48, 0], 20),

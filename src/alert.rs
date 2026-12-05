@@ -12,7 +12,20 @@ pub fn should_alert(cfg: &Alerts, from: Verdict, to: Verdict) -> bool {
     }
 }
 
+/// Notices that are not a change of up/down state.
+pub const SLOW: &str = "slow_response";
+pub const FAST_AGAIN: &str = "fast_again";
+pub const SPIKE: &str = "traffic_spike";
+pub const SPIKE_OVER: &str = "traffic_normal";
+
 fn title(e: &Event) -> String {
+    match e.cause.as_str() {
+        SLOW => return format!("{} is slow", e.host),
+        FAST_AGAIN => return format!("{} is fast again", e.host),
+        SPIKE => return format!("Traffic spike on {}", e.host),
+        SPIKE_OVER => return format!("Traffic on {} is back to normal", e.host),
+        _ => {}
+    }
     match e.to {
         Verdict::Down => format!("{} is DOWN", e.host),
         Verdict::Degraded => format!("{} is degraded", e.host),
