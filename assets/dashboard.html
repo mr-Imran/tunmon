@@ -118,7 +118,7 @@
   #attention .site .why { font-size: 18px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
   #attention .badge { background: rgb(255 255 255 / .55); color: inherit; }
   .todo { background: rgb(255 255 255 / .55); border-radius: 18px; padding: 10px 13px; font-size: 14px; margin-top: 4px; }
-  @media (prefers-color-scheme: dark) { .todo, #attention .badge { background: rgb(0 0 0 / .25); } }
+  @media (prefers-color-scheme: dark) { .todo, #attention .badge, #attention .hush { background: rgb(0 0 0 / .25); } }
   .todo b { display: block; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; opacity: .7; margin-bottom: 1px; }
   #sites .todo { display: none; }
 
@@ -241,6 +241,16 @@
   #update-btn:hover { border-radius: 12px; transform: translateY(-1px); }
   #update-btn[hidden] { display: none; }
   #update-btn .spark { display: inline-block; animation: wiggle 2.4s ease-in-out infinite; }
+  #hush-btn { border: 0; cursor: pointer; font: inherit; font-weight: 700; font-size: 13px; color: #1d1a25; background: #e3ddff; padding: 6px 13px; border-radius: 99px; margin: 12px 8px 0 0;
+    display: inline-flex; align-items: center; gap: 7px; box-shadow: 0 6px 18px -8px rgb(0 0 0 / .5); animation: pop .5s var(--spring) both; transition: border-radius .4s var(--spring), transform .3s var(--spring); }
+  #hush-btn:hover { border-radius: 12px; transform: translateY(-1px); }
+  #hush-btn[hidden] { display: none; }
+
+  /* Paused alerts */
+  .hush { padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; white-space: nowrap; background: var(--tone-2); color: var(--soft); }
+  .hush[hidden] { display: none; }
+  #attention .hush { background: rgb(255 255 255 / .55); color: inherit; }
+  .hold { margin: 0 0 10px; font-size: 14px; }
   @keyframes wiggle { 0%, 70%, 100% { transform: rotate(0); } 80% { transform: rotate(18deg) scale(1.2); } 90% { transform: rotate(-12deg); } }
 
   /* Toasts */
@@ -345,6 +355,7 @@
         <h1 id="headline">Taking a first look around.</h1>
         <p id="subline"></p>
         <div class="chips" id="chips"></div>
+        <button id="hush-btn" type="button" hidden><span aria-hidden="true">🔕</span><span id="hush-text"></span></button>
         <button id="update-btn" type="button" hidden><span class="spark">✨</span><span id="update-text">Update available</span></button>
       </div>
       <div id="score" title="Sites that are up"><svg id="score-shape"></svg><div><b id="score-num">–</b><span id="score-label">sites up</span></div></div>
@@ -566,9 +577,10 @@ function createSite(h) {
   const r = h.report, card = el("button", "site");
   card.type = "button";
   const row = el("div", "row"), avatar = el("span", "avatar"), badge = el("span", "badge"), dot = el("span", "dot"), label = el("span");
+  const hush = el("span", "hush", "Alerts paused");
   paint(avatar, r.id);
   badge.append(dot, label);
-  row.append(avatar, badge);
+  row.append(avatar, badge, hush);
   const name = el("div", "name mono", r.id), origin = el("div", "origin mono"), why = el("div", "why");
   const todo = el("div", "todo"), todoText = el("span");
   todo.append(el("b", null, "What to do"), todoText);
@@ -577,7 +589,7 @@ function createSite(h) {
   bottom.append(up, el("b", null, "Details →"));
   card.append(row, name, origin, why, todo, ribbon, bottom);
   card.addEventListener("click", () => openSheet(r.id));
-  card._r = { badge, dot, label, origin, why, todo, todoText, ribbon, up };
+  card._r = { badge, dot, label, hush, origin, why, todo, todoText, ribbon, up };
   return card;
 }
 
@@ -607,6 +619,9 @@ function updateSite(card, h) {
   set(x.todoText, r.hint || "");
   fillRibbon(x.ribbon, h.timeline);
   set(x.up, h.uptime_24h == null ? "" : `${h.uptime_24h.toFixed(h.uptime_24h === 100 ? 0 : 1)}% up today`);
+  const own = pausedMap()[r.id];
+  x.hush.hidden = own == null;
+  if (own != null) x.hush.title = `Alerts for this site are paused ${untilText(own)}`;
 }
 
 function renderStatus() {
@@ -639,13 +654,17 @@ function renderStatus() {
   set($("score-label"), plural(n, "site up", "sites up"));
   scorePath.setAttribute("fill", down.length ? "#ffb4a8" : off.length ? "#ffe17a" : "#b3f0c9");
 
+  const paused = pausedMap(), all = paused["*"], held = hosts.filter(h => paused[h.report.id] != null).length;
   const chips = [];
-  if (n) chips.push(["c3", `${n - down.length - off.length} doing fine`]);
-  if (off.length) chips.push(["c1", `${off.length} struggling`]);
-  if (down.length) chips.push(["c5", `${down.length} down`]);
-  chips.push(["c4", unit(snap.connectors.length, "tunnel")]);
-  if (snap.generated_at) chips.push(["c2", `checked every ${snap.interval_secs}s`]);
-  sync($("chips"), chips, c => c[0], c => el("span", `chip ${c[0]}`), (node, c) => set(node, c[1]));
+  if (n) chips.push(["fine", "c3", `${n - down.length - off.length} doing fine`]);
+  if (off.length) chips.push(["off", "c1", `${off.length} struggling`]);
+  if (down.length) chips.push(["down", "c5", `${down.length} down`]);
+  chips.push(["tunnels", "c4", unit(snap.connectors.length, "tunnel")]);
+  if (snap.generated_at) chips.push(["every", "c2", `checked every ${snap.interval_secs}s`]);
+  if (held && all == null) chips.push(["held", "c4", `alerts paused for ${unit(held, "site")}`]);
+  sync($("chips"), chips, c => c[0], c => el("span", `chip ${c[1]}`), (node, c) => set(node, c[2]));
+  $("hush-btn").hidden = all == null;
+  if (all != null) set($("hush-text"), `All alerts paused ${untilText(all)}`);
 
   const byName = (a, b) => a.report.id.localeCompare(b.report.id);
   const trouble = [...down.sort(byName), ...off.sort(byName)];
@@ -784,6 +803,45 @@ function ask(title, text, yes, danger, extra) {
     askDlg.onclose = () => finish(false);
   });
 }
+
+// ---- Maintenance: alerts on hold while someone works on a site. Sites are
+// still checked and their history kept; only the alerts wait.
+const HOLD_FOR = [[30, "30 minutes"], [60, "1 hour"], [240, "4 hours"], [0, "Until I resume"]];
+const pausedMap = () => (snap && snap.paused) || {};
+function untilText(t) {
+  if (snap && t >= snap.paused_forever) return "until you resume them";
+  const d = new Date(t * 1000), soon = t * 1000 - Date.now() < 20 * 3600 * 1000;
+  const day = soon ? "" : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} `;
+  return `until ${day}${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+async function setPause(host, minutes, button) {
+  button.classList.add("busy");
+  try {
+    const r = await act("api/pause", minutes == null ? { host } : { host, minutes });
+    if (snap) { snap.paused = r.paused; renderStatus(); }
+    toast(r.message);
+  } catch (e) { toast(`Could not change the alerts: ${e.message}`, true); }
+  finally { button.classList.remove("busy"); }
+}
+// Pause buttons for a hostname (or "*" for every site), or Resume when paused.
+function holdControls(host, after) {
+  const row = el("div", "actions");
+  const btn = (label, cls, minutes) => {
+    const b = el("button", cls ? `btn ${cls}` : "btn", label);
+    b.type = "button";
+    b.addEventListener("click", async () => { await setPause(host, minutes, b); if (after) after(); });
+    row.append(b);
+  };
+  if (pausedMap()[host] != null) btn(host === "*" ? "Resume all alerts" : "Resume alerts", "primary", null);
+  else for (const [m, label] of HOLD_FOR) btn(label, null, m);
+  return row;
+}
+$("hush-btn").addEventListener("click", async () => {
+  const all = pausedMap()["*"];
+  if (all == null) return;
+  const yes = await ask("Turn alerts back on?", `Every alert is paused ${untilText(all)}. Sites are still being checked, so one that is down now alerts on the next check.`, "Resume alerts");
+  if (yes) setPause("*", null, $("hush-btn"));
+});
 
 async function tunnelAction(card, action, button) {
   const c = card._conn, name = c.unit || c.provider;
@@ -970,12 +1028,14 @@ async function openSettings() {
   c.timeout = number(v.timeout_secs, 1, 120);
   c.slow = number(v.slow_ms, 100, 60000, 100);
   c.cert = number(v.cert_warn_days, 1, 90);
+  c.errorPages = toggle(v.detect_error_pages);
   out.push(panel("Checking",
     field("How often", "Each check sends one small request to every site.", c.interval),
     field("Failures before an alert", "A site is called down only after this many bad checks in a row, so a single blip stays quiet.", c.threshold),
     field("Give up after (seconds)", "How long to wait for an answer before calling it a timeout.", c.timeout),
     field("Slow above (ms)", "Answers slower than this count as struggling.", c.slow),
-    field("Certificate warning (days)", "Warn when a certificate expires within this many days.", c.cert)));
+    field("Certificate warning (days)", "Warn when a certificate expires within this many days.", c.cert),
+    field("Spot error pages", "Call a site down when it answers HTTP 200 with an error page or the web server's default page instead of your app.", c.errorPages)));
 
   c.desktop = toggle(v.alerts.desktop);
   c.degraded = toggle(v.alerts.on_degraded);
@@ -985,7 +1045,16 @@ async function openSettings() {
   c.slowAlert = number(v.alerts.slow_alert_ms, 0, 60000, 100);
   c.slowMins = number(v.alerts.slow_alert_minutes, 1, 1440);
   c.spike = number(v.alerts.traffic_spike_factor, 0, 1000);
+  const holdAll = el("div", "field wide");
+  const drawHold = () => {
+    const all = pausedMap()["*"];
+    holdAll.replaceChildren(el("label", null, "Pause every alert"), holdControls("*", drawHold),
+      el("small", null, all != null ? `Paused ${untilText(all)}. Sites are still checked; one that is still down when the pause ends alerts then.`
+        : "For planned work. Sites are still checked and their history kept, but nothing is sent until the pause ends. Takes effect right away."));
+  };
+  drawHold();
   out.push(panel("Alerts",
+    holdAll,
     field("Desktop notifications", "Pop up a notification on this computer.", c.desktop),
     field("Tell me when a site struggles", "Off: only alert when a site goes fully down.", c.degraded),
     field("Tell me when it comes back", "Send a second alert when a site recovers.", c.recovery),
@@ -1081,6 +1150,7 @@ async function openSettings() {
     if (c.desktop.checked !== v.alerts.desktop) changes["alerts.desktop"] = c.desktop.checked;
     if (c.degraded.checked !== v.alerts.on_degraded) changes["alerts.on_degraded"] = c.degraded.checked;
     if (c.recovery.checked !== v.alerts.on_recovery) changes["alerts.on_recovery"] = c.recovery.checked;
+    if (c.errorPages.checked !== v.detect_error_pages) changes.detect_error_pages = c.errorPages.checked;
     num(c.slowAlert, "alerts.slow_alert_ms", v.alerts.slow_alert_ms);
     num(c.slowMins, "alerts.slow_alert_minutes", v.alerts.slow_alert_minutes);
     num(c.spike, "alerts.traffic_spike_factor", v.alerts.traffic_spike_factor);
@@ -1115,7 +1185,9 @@ function eventRow(e, withHost) {
   const li = el("li"), body = el("div"), when = el("time");
   const text = el("div"), notice = NOTICE[e.cause], verb = notice || VERB[e.to];
   if (withHost) text.append(el("span", "mono", e.host), document.createTextNode(" "));
-  text.append(document.createTextNode(`${withHost ? verb : cap(verb)}${e.to === "healthy" && !notice ? "." : `: ${e.summary}.`}`));
+  // No change of state: a reminder, such as a pause ending with the site still down.
+  if (e.from === e.to && !notice) text.append(document.createTextNode(`${withHost ? e.summary : cap(e.summary)}.`));
+  else text.append(document.createTextNode(`${withHost ? verb : cap(verb)}${e.to === "healthy" && !notice ? "." : `: ${e.summary}.`}`));
   body.append(when, text);
   li.append(el("span", `dot ${TONE[e.to]}`), body);
   li._when = when;
@@ -1272,6 +1344,19 @@ function renderSheet(animate) {
     el("span", null, `${LABEL[h.state]} for ${span(Math.max(0, now - h.since))} · checked ${ago(Math.max(0, now - r.checked_at))}`));
   if (r.hint && r.verdict !== "healthy") { const todo = el("div", "todo"); todo.append(el("b", null, "What to do"), document.createTextNode(r.hint)); verdict.append(todo); }
   out.push(verdict);
+
+  // Alerts on hold while someone works on it.
+  const paused = pausedMap(), own = paused[r.id], all = paused["*"];
+  const hold = panel("Alerts");
+  if (own != null || all != null) {
+    const until = Math.max(own || 0, all || 0);
+    hold.append(el("p", "hold", `${own != null ? "Alerts for this site are" : "Every alert is"} paused ${untilText(until)}. It is still checked; if it is still down when the pause ends, you hear about it then.`));
+    if (own != null) hold.append(holdControls(r.id));
+    else hold.append(el("small", "soft", "Resume them from the button at the top of the page."));
+  } else {
+    hold.append(el("p", "hold", "Working on it? Pause its alerts so nobody is paged meanwhile."), holdControls(r.id));
+  }
+  out.push(hold);
 
   // 2. Headline numbers.
   const st = detail ? detail.stats : null;

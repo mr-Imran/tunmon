@@ -11,6 +11,7 @@ retention_days = 14       # check history kept this long
 forget_after_days = 7     # drop hostnames whose connector has been gone this long
 traffic_interval_secs = 2 # how often the daemon samples bandwidth
 check_updates = true      # look for a new tunmon release once a day (asks GitHub)
+detect_error_pages = true # an HTTP 200 showing an error page or a server's default page counts as down
 
 [discovery]
 cloudflared = true
@@ -38,6 +39,9 @@ traffic_spike_factor = 10 # alert when traffic is this many times its usual leve
 # hostname = "api.example.com"
 # path = "/health"
 # expect_status = [200]
+# expect_text = "Sign in"            # the page must contain this text
+# expect_json = "status=ok"          # JSON field (a.b.0.c) must equal a value, or just be truthy
+# headers = { Authorization = "Bearer ..." }   # sent with every check of this hostname
 
 # Stop monitoring a discovered hostname:
 # [[target]]

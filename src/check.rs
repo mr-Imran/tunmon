@@ -14,7 +14,12 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 const USER_AGENT: &str = concat!("tunmon/", env!("CARGO_PKG_VERSION"), " (tunnel health check)");
+/// Start of an error response kept for the diagnosis.
 const BODY_LIMIT: usize = 4096;
+/// Enough of a 2xx page to see its title and spot an error page.
+const SNIFF_LIMIT: usize = 16 * 1024;
+/// How much is read when the config expects some text or JSON.
+const EXPECT_LIMIT: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum ConnectorFact {
@@ -89,8 +94,11 @@ pub struct HttpOk {
     pub cf_mitigated: Option<String>,
     pub location: Option<String>,
     pub ngrok_error: Option<String>,
-    /// Start of the body, kept only for error responses.
+    /// Start of the body: for error responses, and for 2xx ones when their
+    /// content is checked.
     pub body: String,
+    /// Only the start of the body was read.
+    pub body_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +144,21 @@ pub struct Facts {
     pub tls: Option<Result<TlsOk, TlsErr>>,
     pub http: Option<Result<HttpOk, String>>,
     pub origin: OriginFact,
+    /// The origin's 2xx body, read when the public side was not probed
+    /// but its content is checked; with whether it was cut short.
+    pub origin_body: Option<(String, bool)>,
+}
+
+/// Bytes to text, undoing gzip, the one encoding servers send unasked.
+fn decode(buf: &[u8], encoding: Option<&str>) -> String {
+    if encoding.is_some_and(|e| e.eq_ignore_ascii_case("gzip")) {
+        use std::io::Read;
+        let mut out = Vec::new();
+        // A body cut short still decodes up to where it stops.
+        let _ = flate2::read::GzDecoder::new(buf).read_to_end(&mut out);
+        return String::from_utf8_lossy(&out).into_owned();
+    }
+    String::from_utf8_lossy(buf).into_owned()
 }
 
 /// What a route's `service` string points at.
@@ -338,6 +361,15 @@ impl Checker {
         let path = target.and_then(|t| t.path.as_deref()).unwrap_or("/");
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
         let origin = Origin::parse(&route.service);
+        let headers: Vec<(String, String)> =
+            target.map(|t| t.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        let want = if target.is_some_and(|t| t.wants_body()) {
+            EXPECT_LIMIT
+        } else if self.cfg.detect_error_pages {
+            SNIFF_LIMIT
+        } else {
+            0
+        };
 
         let mut facts = Facts {
             connector: match connector {
@@ -362,14 +394,18 @@ impl Checker {
             if facts.edge_skipped.is_some() {
                 return (None, None, None, None);
             }
-            self.edge(route, &path, want_http).await
+            self.edge(route, &path, want_http, &headers, want).await
         };
-        let ((dns, tcp, tls, http), origin_fact) = tokio::join!(edge, self.origin(route, &origin, &path));
+        // The origin's body only matters when the public side is not probed.
+        let origin_want = if facts.edge_skipped.is_some() { want } else { 0 };
+        let ((dns, tcp, tls, http), (origin_fact, origin_body)) =
+            tokio::join!(edge, self.origin(route, &origin, &path, &headers, origin_want));
         facts.dns = dns;
         facts.tcp = tcp;
         facts.tls = tls;
         facts.http = http;
         facts.origin = origin_fact;
+        facts.origin_body = origin_body;
 
         diagnose::report(route, connector, &facts, &self.cfg, target)
     }
@@ -419,6 +455,8 @@ impl Checker {
         route: &Route,
         path: &str,
         want_http: bool,
+        headers: &[(String, String)],
+        want: usize,
     ) -> (Option<DnsFact>, Option<Result<TcpOk, String>>, Option<Result<TlsOk, TlsErr>>, Option<Result<HttpOk, String>>) {
         let host = ascii_host(&route.hostname);
         let host = host.as_str();
@@ -516,12 +554,12 @@ impl Checker {
                 Err(e) => (Some(dns), tcp, Some(Err(e)), None),
                 Ok((ok, _)) if !want_http => (Some(dns), tcp, Some(Ok(ok)), None),
                 Ok((ok, secure)) => {
-                    let http = self.http_get(secure, &authority, path, started).await;
+                    let http = self.http_get(secure, &authority, path, started, headers, want).await;
                     (Some(dns), tcp, Some(Ok(ok)), Some(http))
                 }
             }
         } else if want_http {
-            let http = self.http_get(stream, &authority, path, started).await;
+            let http = self.http_get(stream, &authority, path, started, headers, want).await;
             (Some(dns), tcp, None, Some(http))
         } else {
             (Some(dns), tcp, None, None)
@@ -565,9 +603,18 @@ impl Checker {
     }
 
     /// One GET over an already-open connection. Only the headers are read,
-    /// plus the start of the body for error pages; the connection is then
-    /// dropped instead of downloading the page.
-    async fn http_get<S>(&self, io: S, authority: &str, path: &str, started: Instant) -> Result<HttpOk, String>
+    /// plus the start of the body for error responses and, up to `want`
+    /// bytes, for successful ones; the connection is then dropped instead of
+    /// downloading the whole page.
+    async fn http_get<S>(
+        &self,
+        io: S,
+        authority: &str,
+        path: &str,
+        started: Instant,
+        headers: &[(String, String)],
+        want: usize,
+    ) -> Result<HttpOk, String>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -576,15 +623,17 @@ impl Checker {
             let (mut sender, conn) =
                 hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(io)).await.map_err(|e| chain(&e))?;
             let driver = tokio::spawn(conn);
-            let request = hyper::Request::builder()
+            let mut builder = hyper::Request::builder()
                 .method("GET")
                 .uri(path)
                 .header("host", authority)
                 .header("user-agent", USER_AGENT)
                 .header("accept", "*/*")
-                .header("connection", "close")
-                .body(http_body_util::Empty::<hyper::body::Bytes>::new())
-                .map_err(|e| e.to_string())?;
+                .header("connection", "close");
+            for (k, v) in headers {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            let request = builder.body(http_body_util::Empty::<hyper::body::Bytes>::new()).map_err(|e| e.to_string())?;
             let result = async {
                 let resp = sender.send_request(request).await.map_err(|e| chain(&e))?;
                 let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -596,22 +645,34 @@ impl Checker {
                     location: header("location"),
                     ngrok_error: header("ngrok-error-code"),
                     body: String::new(),
+                    body_truncated: false,
                 };
-                if ok.status >= 400 {
+                let limit = match ok.status {
+                    400.. => BODY_LIMIT,
+                    200..=299 => want,
+                    _ => 0,
+                };
+                if limit > 0 {
+                    let encoding = header("content-encoding");
                     let mut body = resp.into_body();
                     let mut buf = Vec::new();
-                    while buf.len() < BODY_LIMIT {
+                    let mut ended = false;
+                    while buf.len() < limit {
                         match body.frame().await {
                             Some(Ok(frame)) => {
                                 if let Some(data) = frame.data_ref() {
                                     buf.extend_from_slice(data);
                                 }
                             }
-                            _ => break,
+                            _ => {
+                                ended = true;
+                                break;
+                            }
                         }
                     }
-                    buf.truncate(BODY_LIMIT);
-                    ok.body = String::from_utf8_lossy(&buf).into_owned();
+                    ok.body_truncated = !ended || buf.len() > limit;
+                    buf.truncate(limit);
+                    ok.body = decode(&buf, encoding.as_deref());
                 }
                 Ok::<_, String>(ok)
             }
@@ -625,8 +686,34 @@ impl Checker {
         }
     }
 
-    async fn origin(&self, route: &Route, origin: &Origin, path: &str) -> OriginFact {
-        match origin {
+    async fn origin(
+        &self,
+        route: &Route,
+        origin: &Origin,
+        path: &str,
+        headers: &[(String, String)],
+        want: usize,
+    ) -> (OriginFact, Option<(String, bool)>) {
+        if let Origin::Http(base) = origin {
+            let mut url = base.clone();
+            url.set_path(path);
+            url.set_query(None);
+            let target = format!("{}://{}", base.scheme(), base.authority());
+            let mut body = None;
+            let res = match self.origin_request(route, &url, headers, want).await {
+                Ok((status, ms, b)) => {
+                    body = b;
+                    Ok((status, ms))
+                }
+                Err((kind, msg)) => {
+                    let listening =
+                        (kind == OriginErrKind::Refused).then(|| base.port_or_known_default().map(listening_note)).flatten();
+                    Err(OriginErr { kind, msg, listening })
+                }
+            };
+            return (OriginFact::Http { target, res }, body);
+        }
+        let fact = match origin {
             Origin::None => OriginFact::Skipped("no local origin configured".into()),
             Origin::Unknown(s) => OriginFact::Skipped(format!("don't know how to check `{s}`")),
             Origin::Builtin(b) => OriginFact::Builtin(b.clone()),
@@ -658,24 +745,21 @@ impl Checker {
                 };
                 OriginFact::Tcp { target, res }
             }
-            Origin::Http(base) => {
-                let mut url = base.clone();
-                url.set_path(path);
-                url.set_query(None);
-                let target = format!("{}://{}", base.scheme(), base.authority());
-                let res = self.origin_request(route, &url).await.map_err(|(kind, msg)| {
-                    let listening =
-                        (kind == OriginErrKind::Refused).then(|| base.port_or_known_default().map(listening_note)).flatten();
-                    OriginErr { kind, msg, listening }
-                });
-                OriginFact::Http { target, res }
-            }
-        }
+            Origin::Http(_) => unreachable!("handled above"),
+        };
+        (fact, None)
     }
 
     /// Asks the local service the same way the connector would: directly,
     /// with the public hostname as the Host header.
-    async fn origin_request(&self, route: &Route, url: &reqwest::Url) -> Result<(u16, u64), (OriginErrKind, String)> {
+    #[allow(clippy::type_complexity)]
+    async fn origin_request(
+        &self,
+        route: &Route,
+        url: &reqwest::Url,
+        headers: &[(String, String)],
+        want: usize,
+    ) -> Result<(u16, u64, Option<(String, bool)>), (OriginErrKind, String)> {
         let client = if route.no_tls_verify {
             self.origin_insecure.get_or_init(|| origin_client(self.cfg.timeout_secs, true).unwrap_or_default())
         } else {
@@ -689,9 +773,34 @@ impl Checker {
         if let Some(h) = host_header {
             req = req.header("host", h);
         }
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
         let started = Instant::now();
         match req.send().await {
-            Ok(resp) => Ok((resp.status().as_u16(), ms(started))),
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let took = ms(started);
+                let mut body = None;
+                if want > 0 && (200..300).contains(&status) {
+                    let encoding = resp.headers().get("content-encoding").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    let mut buf = Vec::new();
+                    let mut ended = false;
+                    while buf.len() < want {
+                        match resp.chunk().await {
+                            Ok(Some(c)) => buf.extend_from_slice(&c),
+                            _ => {
+                                ended = true;
+                                break;
+                            }
+                        }
+                    }
+                    let cut = !ended || buf.len() > want;
+                    buf.truncate(want);
+                    body = Some((decode(&buf, encoding.as_deref()), cut));
+                }
+                Ok((status, took, body))
+            }
             Err(e) => {
                 let text = chain(&e);
                 Err((classify_text(io_kind(&e), e.is_timeout(), &text), text))
