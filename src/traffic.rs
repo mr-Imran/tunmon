@@ -516,6 +516,7 @@ pub async fn run(
 
             let factor = cfg.alerts.traffic_spike_factor as f64;
             if factor > 0.0 {
+                let paused = store.paused(unix).unwrap_or_default();
                 let keys: Vec<String> = tracks.keys().cloned().collect();
                 for key in keys {
                     let stale = baselines.get(&key).is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(3600));
@@ -548,7 +549,8 @@ pub async fn run(
                     let event = spike_event(&host, others, &news, unix);
                     println!("{}: {}", event.host, event.summary);
                     let _ = store.record_event(&event);
-                    if matches!(news, Spike::Started { .. }) || cfg.alerts.on_recovery {
+                    let quiet = crate::store::paused_until(&paused, &event.host).is_some();
+                    if !quiet && (matches!(news, Spike::Started { .. }) || cfg.alerts.on_recovery) {
                         alerter.send(&event).await;
                     }
                 }

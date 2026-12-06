@@ -1,6 +1,7 @@
 mod alert;
 mod check;
 mod config;
+mod content;
 mod control;
 mod diagnose;
 mod discovery;
@@ -104,6 +105,25 @@ enum Cmd {
     Events {
         #[arg(short = 'n', long, default_value_t = 20)]
         limit: u32,
+    },
+    /// Pause alerts during maintenance; checks and history keep running.
+    /// With no hostname, lists the pauses in place.
+    Pause {
+        /// Hostnames to pause
+        hosts: Vec<String>,
+        /// Every site
+        #[arg(long)]
+        all: bool,
+        /// How long: 30m, 2h, 1d, or `forever` (until `tunmon resume`)
+        #[arg(long = "for", value_name = "DURATION", default_value = "30m")]
+        duration: String,
+    },
+    /// Turn alerts back on before a pause ends
+    Resume {
+        hosts: Vec<String>,
+        /// Every pause
+        #[arg(long)]
+        all: bool,
     },
     /// Stop tracking remembered hostnames whose tunnel is gone
     Forget {
@@ -365,6 +385,57 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
+        Cmd::Pause { hosts, all, duration } => {
+            let store = Store::open_default()?;
+            let now = util::now();
+            if hosts.is_empty() && !all {
+                let paused = store.paused(now)?;
+                if paused.is_empty() {
+                    println!("No alerts are paused.");
+                }
+                for (host, until) in paused {
+                    let who = if host == "*" { "every site" } else { host.as_str() };
+                    match until {
+                        store::PAUSED_FOREVER => println!("{who}: paused until resumed"),
+                        t => println!("{who}: paused for another {}", util::human_dur(t.saturating_sub(now))),
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let secs = parse_duration(&duration)?;
+            let until = if secs == store::PAUSED_FOREVER { secs } else { now + secs };
+            let targets = if all { vec!["*".to_string()] } else { hosts };
+            for host in &targets {
+                store.pause(host, until)?;
+            }
+            let who = if all { "every site".to_string() } else { targets.join(", ") };
+            match secs {
+                store::PAUSED_FOREVER => println!("Alerts paused for {who} until `tunmon resume`."),
+                s => println!("Alerts paused for {who} for {}. Checks keep running.", util::human_dur(s)),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Cmd::Resume { hosts, all } => {
+            let store = Store::open_default()?;
+            if all {
+                let n = store.resume_all()?;
+                println!("{}", if n == 0 { "No alerts were paused.".to_string() } else { "All alerts are back on.".to_string() });
+                return Ok(ExitCode::SUCCESS);
+            }
+            if hosts.is_empty() {
+                bail!("name the sites to resume, or use --all");
+            }
+            for host in hosts {
+                if store.resume(&host)? {
+                    println!("Alerts for {host} are back on.");
+                } else {
+                    println!("{host} was not paused.");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
         Cmd::Forget { host } => {
             let removed = Store::open_default()?.forget_matching(&host)?;
             if removed.is_empty() {
@@ -396,6 +467,27 @@ pub(crate) async fn daemon_alive(cfg: &Config) -> bool {
 
 /// Shows the dashboard window. When no daemon is running, one is started
 /// inside this process and lives as long as the window does.
+/// `30m`, `2h`, `1d`, `90s`, plain minutes, or `forever`.
+fn parse_duration(text: &str) -> Result<u64> {
+    let t = text.trim().to_ascii_lowercase();
+    if matches!(t.as_str(), "forever" | "indefinitely" | "0") {
+        return Ok(store::PAUSED_FOREVER);
+    }
+    let (num, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len()));
+    let n: u64 = num.parse().map_err(|_| anyhow::anyhow!("`{text}` is not a duration; try 30m, 2h, 1d or forever"))?;
+    let secs = match unit.trim() {
+        "s" | "sec" | "secs" => n,
+        "" | "m" | "min" | "mins" => n * 60,
+        "h" | "hour" | "hours" => n * 3600,
+        "d" | "day" | "days" => n * 86_400,
+        _ => bail!("`{text}` is not a duration; try 30m, 2h, 1d or forever"),
+    };
+    if secs == 0 || secs > 30 * 86_400 {
+        bail!("pause for between a second and 30 days, or `forever`");
+    }
+    Ok(secs)
+}
+
 pub(crate) async fn run_gui(cfg: Arc<Config>, config_path: PathBuf) -> Result<()> {
     let url = format!("http://{}/", cfg.listen);
     let mut own_daemon = None;
@@ -591,4 +683,19 @@ async fn daemon(cfg: Arc<Config>, config_path: PathBuf, embedded: bool) -> Resul
         return Err(update::restart_into(&path));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn durations() {
+        use super::{parse_duration, store::PAUSED_FOREVER};
+        assert_eq!(parse_duration("30m").unwrap(), 1800);
+        assert_eq!(parse_duration("2h").unwrap(), 7200);
+        assert_eq!(parse_duration("45").unwrap(), 2700);
+        assert_eq!(parse_duration("1 day").unwrap(), 86_400);
+        assert_eq!(parse_duration("forever").unwrap(), PAUSED_FOREVER);
+        assert!(parse_duration("soon").is_err());
+        assert!(parse_duration("90d").is_err());
+    }
 }

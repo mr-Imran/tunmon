@@ -106,7 +106,7 @@ fn origin_problem(route: &Route, f: &Facts, cfg: &Config) -> Option<Diagnosis> {
 }
 
 /// Verdict when the public side was not probed (wildcards, catch-alls).
-fn origin_only(route: &Route, f: &Facts, cfg: &Config) -> Diagnosis {
+fn origin_only(route: &Route, f: &Facts, cfg: &Config, target: Option<&Target>) -> Diagnosis {
     if let Some(p) = origin_problem(route, f, cfg) {
         return p;
     }
@@ -118,11 +118,34 @@ fn origin_only(route: &Route, f: &Facts, cfg: &Config) -> Diagnosis {
             "The tunnel is fine; check the application's logs.",
         ),
         OriginFact::Http { res: Ok((status, _)), .. } => {
-            diag(Verdict::Healthy, "ok", format!("origin answers HTTP {status} ({why})"), None)
+            let problem = f
+                .origin_body
+                .as_ref()
+                .filter(|_| (200..300).contains(status))
+                .and_then(|(body, cut)| crate::content::inspect(body, *cut, &route.hostname, target, cfg.detect_error_pages));
+            match problem {
+                Some(p) => down(p.cause, p.summary, p.hint),
+                None => diag(Verdict::Healthy, "ok", format!("origin answers HTTP {status} ({why})"), None),
+            }
         }
         OriginFact::Tcp { res: Ok(_), .. } => diag(Verdict::Healthy, "ok", format!("origin accepts connections ({why})"), None),
         OriginFact::Builtin(b) => diag(Verdict::Healthy, "ok", format!("served by the connector itself ({b})"), None),
         _ => diag(Verdict::Unknown, "not_checked", format!("nothing to check: {why}"), None),
+    }
+}
+
+/// An HTTP 2xx is only healthy if its content is what it should be.
+fn content_problem(route: &Route, h: &HttpOk, cfg: &Config, target: Option<&Target>) -> Option<crate::content::Problem> {
+    if !(200..300).contains(&h.status) {
+        return None;
+    }
+    crate::content::inspect(&h.body, h.body_truncated, &route.hostname, target, cfg.detect_error_pages)
+}
+
+fn ok_unless_content(route: &Route, h: &HttpOk, cfg: &Config, target: Option<&Target>) -> Diagnosis {
+    match content_problem(route, h, cfg, target) {
+        Some(p) => down(p.cause, p.summary, p.hint),
+        None => diag(Verdict::Healthy, "ok", format!("HTTP {} in {} ms", h.status, h.ms), None),
     }
 }
 
@@ -198,7 +221,7 @@ fn http_diagnosis(
 
     if let Some(expect) = target.and_then(|t| t.expect_status.as_ref()) {
         if expect.contains(&h.status) {
-            return diag(Verdict::Healthy, "ok", format!("HTTP {} in {} ms", h.status, h.ms), None);
+            return ok_unless_content(route, h, cfg, target);
         }
         if h.status < 500 {
             let list: Vec<String> = expect.iter().map(|s| s.to_string()).collect();
@@ -235,7 +258,7 @@ fn http_diagnosis(
         };
     }
 
-    diag(Verdict::Healthy, "ok", format!("HTTP {} in {} ms", h.status, h.ms), None)
+    ok_unless_content(route, h, cfg, target)
 }
 
 /// `None` when the public side was not probed at all.
@@ -395,14 +418,14 @@ pub fn diagnose(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config
         }
         _ => {}
     }
-    edge.unwrap_or_else(|| origin_only(route, f, cfg))
+    edge.unwrap_or_else(|| origin_only(route, f, cfg, target))
 }
 
 fn step(name: &str, status: StepStatus, detail: impl Into<String>, ms: Option<u64>) -> Step {
     Step { name: name.to_string(), status, detail: detail.into(), ms }
 }
 
-fn steps(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config) -> Vec<Step> {
+fn steps(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config, target: Option<&Target>) -> Vec<Step> {
     use StepStatus::*;
     let mut out = Vec::new();
 
@@ -503,12 +526,17 @@ fn steps(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config) -> Ve
                 }
                 _ => String::new(),
             };
-            let status = if h.status >= 500 || h.ngrok_error.is_some() {
+            let content = content_problem(route, h, cfg, target);
+            let status = if h.status >= 500 || h.ngrok_error.is_some() || content.is_some() {
                 Fail
             } else if h.cf_mitigated.is_some() {
                 Warn
             } else {
                 Pass
+            };
+            let extra = match &content {
+                Some(p) => format!(", but {}", p.summary.trim_start_matches("answers HTTP 200, but ")),
+                None => extra,
             };
             out.push(step("edge", status, format!("HTTP {}{code}{extra}", h.status), Some(h.ms)));
         }
@@ -552,7 +580,7 @@ pub fn report(route: &Route, conn: Option<&Connector>, f: &Facts, cfg: &Config, 
         cause: d.cause.to_string(),
         summary: d.summary,
         hint: d.hint,
-        steps: steps(route, conn, f, cfg),
+        steps: steps(route, conn, f, cfg, target),
         http_status: http.map(|h| h.status),
         latency_ms: http.map(|h| h.ms).or_else(|| f.tcp.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.ms)),
         origin_status: match &f.origin {
@@ -613,6 +641,7 @@ mod tests {
             tls: Some(Ok(TlsOk { days_left: Some(60), issuer: Some("Google Trust Services".into()), ms: 20 })),
             http: Some(Ok(HttpOk { status: 200, ms: 120, cf_ray: true, ..Default::default() })),
             origin: OriginFact::Http { target: "http://localhost:3000".into(), res: Ok((200, 3)) },
+            origin_body: None,
         }
     }
 
@@ -785,6 +814,31 @@ mod tests {
     }
 
     #[test]
+    fn a_200_must_have_the_right_content() {
+        let mut f = healthy();
+        f.http = http(200, "<html><head><title>Welcome to nginx!</title></head>");
+        let d = run(&f);
+        assert_eq!((d.verdict, d.cause), (Verdict::Down, "default_page"));
+        let edge =
+            steps(&route(), Some(&connector()), &f, &Config::default(), None).into_iter().find(|s| s.name == "edge").unwrap();
+        assert_eq!(edge.status, StepStatus::Fail);
+        assert_eq!(edge.detail, "HTTP 200, but serves nginx's default welcome page instead of your app");
+
+        let cfg = Config { detect_error_pages: false, ..Config::default() };
+        assert_eq!(diagnose(&route(), Some(&connector()), &f, &cfg, None).verdict, Verdict::Healthy);
+
+        let target = Target { hostname: "app.example.com".into(), expect_json: Some("status=ok".into()), ..Default::default() };
+        f.http = http(200, r#"{"status":"degraded"}"#);
+        let d = diagnose(&route(), Some(&connector()), &f, &Config::default(), Some(&target));
+        assert_eq!(
+            (d.verdict, d.cause, d.summary.as_str()),
+            (Verdict::Down, "json_mismatch", "`status` is degraded, expected ok")
+        );
+        f.http = http(200, r#"{"status":"ok"}"#);
+        assert_eq!(diagnose(&route(), Some(&connector()), &f, &Config::default(), Some(&target)).verdict, Verdict::Healthy);
+    }
+
+    #[test]
     fn unprobeable_routes_use_the_origin() {
         let mut r = route();
         r.hostname = "*.example.com".into();
@@ -795,6 +849,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(diagnose(&r, Some(&connector()), &f, &Config::default(), None).verdict, Verdict::Healthy);
+        f.origin_body = Some(("<title>500 Internal Server Error</title>".into(), false));
+        assert_eq!(diagnose(&r, Some(&connector()), &f, &Config::default(), None).cause, "error_page");
         f.origin = refused();
         assert_eq!(diagnose(&r, Some(&connector()), &f, &Config::default(), None).cause, "origin_down");
     }

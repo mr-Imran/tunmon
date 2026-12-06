@@ -27,6 +27,9 @@ pub struct Config {
     pub traffic_interval_secs: u64,
     /// Look for a new release once a day.
     pub check_updates: bool,
+    /// Treat an HTTP 200 that is really an error page, or a web server's
+    /// default page, as down.
+    pub detect_error_pages: bool,
     pub discovery: Discovery,
     pub alerts: Alerts,
     pub target: Vec<Target>,
@@ -73,8 +76,22 @@ pub struct Target {
     pub origin: Option<String>,
     pub path: Option<String>,
     pub expect_status: Option<Vec<u16>>,
+    /// The page must contain this text.
+    pub expect_text: Option<String>,
+    /// The response must be JSON where `path` is truthy, or `path=value`.
+    pub expect_json: Option<String>,
+    /// Extra request headers, such as an API key for a health endpoint.
+    pub headers: std::collections::BTreeMap<String, String>,
     pub ignore: bool,
     pub provider: Option<String>,
+}
+
+impl Target {
+    /// Whether the body must be read to judge a response.
+    pub fn wants_body(&self) -> bool {
+        self.expect_text.as_deref().is_some_and(|t| !t.is_empty())
+            || self.expect_json.as_deref().is_some_and(|j| !j.trim().is_empty())
+    }
 }
 
 impl Default for Config {
@@ -91,6 +108,7 @@ impl Default for Config {
             forget_after_days: 7,
             traffic_interval_secs: 2,
             check_updates: true,
+            detect_error_pages: true,
             discovery: Discovery::default(),
             alerts: Alerts::default(),
             target: Vec::new(),
@@ -148,13 +166,33 @@ impl Config {
         };
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        cfg.validate().with_context(|| format!("checking {}", path.display()))?;
         Ok(cfg.normalized())
     }
 
     /// Validates config text the way `load` would, without touching disk.
     pub fn parse(text: &str) -> Result<Config> {
         let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
         Ok(cfg.normalized())
+    }
+
+    /// Mistakes serde cannot catch, reported at load time rather than as
+    /// a failing check.
+    fn validate(&self) -> Result<()> {
+        for t in &self.target {
+            for (name, value) in &t.headers {
+                let lower = name.to_ascii_lowercase();
+                if matches!(lower.as_str(), "host" | "connection" | "content-length" | "transfer-encoding") {
+                    anyhow::bail!("target {}: the {name} header is set by tunmon itself", t.hostname);
+                }
+                hyper::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| anyhow::anyhow!("target {}: `{name}` is not a valid header name", t.hostname))?;
+                hyper::header::HeaderValue::from_str(value)
+                    .map_err(|_| anyhow::anyhow!("target {}: the value of {name} is not a valid header value", t.hostname))?;
+            }
+        }
+        Ok(())
     }
 
     fn normalized(self) -> Config {
@@ -193,6 +231,7 @@ retention_days = 14       # check history kept this long
 forget_after_days = 7     # drop hostnames whose connector has been gone this long
 traffic_interval_secs = 2 # how often the daemon samples bandwidth
 check_updates = true      # look for a new tunmon release once a day (asks GitHub)
+detect_error_pages = true # an HTTP 200 showing an error page or a server's default page counts as down
 
 [discovery]
 cloudflared = true
@@ -220,6 +259,9 @@ traffic_spike_factor = 10 # alert when traffic is this many times its usual leve
 # hostname = "api.example.com"
 # path = "/health"
 # expect_status = [200]
+# expect_text = "Sign in"            # the page must contain this text
+# expect_json = "status=ok"          # JSON field (a.b.0.c) must equal a value, or just be truthy
+# headers = { Authorization = "Bearer ..." }   # sent with every check of this hostname
 
 # Stop monitoring a discovered hostname:
 # [[target]]
@@ -402,6 +444,19 @@ mod tests {
         assert_eq!(cfg.public_dns, def.public_dns);
         assert!(cfg.alerts.desktop && cfg.alerts.on_recovery && !cfg.alerts.on_degraded);
         assert!(cfg.target.is_empty());
+    }
+
+    #[test]
+    fn target_checks_and_headers() {
+        let ok =
+            "[[target]]\nhostname = \"a.example.com\"\nexpect_json = \"status=ok\"\nheaders = { Authorization = \"Bearer x\" }\n";
+        let cfg = Config::parse(ok).unwrap();
+        assert!(cfg.target[0].wants_body());
+        assert_eq!(cfg.target[0].headers["Authorization"], "Bearer x");
+        assert!(cfg.detect_error_pages);
+        assert!(Config::parse("[[target]]\nhostname = \"a\"\nheaders = { Host = \"x\" }\n").is_err());
+        assert!(Config::parse("[[target]]\nhostname = \"a\"\nheaders = { \"bad name\" = \"x\" }\n").is_err());
+        assert!(Config::parse("[[target]]\nhostname = \"a\"\nheaders = { X-Key = \"line\\nbreak\" }\n").is_err());
     }
 
     #[test]

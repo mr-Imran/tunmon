@@ -5,6 +5,18 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// A pause that lasts until it is resumed by hand.
+pub const PAUSED_FOREVER: u64 = i64::MAX as u64;
+
+/// When alerts for `host` resume, if they are paused: its own pause or the
+/// one for every site, whichever ends later.
+pub fn paused_until(paused: &std::collections::BTreeMap<String, u64>, host: &str) -> Option<u64> {
+    match (paused.get(host), paused.get("*")) {
+        (Some(a), Some(b)) => Some(*a.max(b)),
+        (a, b) => a.or(b).copied(),
+    }
+}
+
 /// History, events and remembered routes, in one SQLite file.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -72,7 +84,8 @@ impl Store {
                 tx INTEGER NOT NULL, requests INTEGER NOT NULL, errors INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS traffic_connector_ts ON traffic (connector, ts);
              CREATE TABLE IF NOT EXISTS host_state (
-                host TEXT PRIMARY KEY, verdict TEXT NOT NULL, since INTEGER NOT NULL);",
+                host TEXT PRIMARY KEY, verdict TEXT NOT NULL, since INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS maintenance (host TEXT PRIMARY KEY, until INTEGER NOT NULL);",
         )?;
         Ok(Store { conn: Mutex::new(conn) })
     }
@@ -239,6 +252,33 @@ impl Store {
         db.execute("DELETE FROM events WHERE ts < ?1", [older_than as i64])?;
         db.execute("DELETE FROM traffic WHERE ts < ?1", [older_than as i64])?;
         Ok(())
+    }
+
+    /// Pauses alerts for `host` (or `*`, every site) until `until`.
+    pub fn pause(&self, host: &str, until: u64) -> Result<()> {
+        self.db().execute(
+            "INSERT OR REPLACE INTO maintenance (host, until) VALUES (?1, ?2)",
+            params![host, until.min(PAUSED_FOREVER) as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Ends a pause early. Returns whether there was one.
+    pub fn resume(&self, host: &str) -> Result<bool> {
+        Ok(self.db().execute("DELETE FROM maintenance WHERE host = ?1", [host])? > 0)
+    }
+
+    pub fn resume_all(&self) -> Result<usize> {
+        Ok(self.db().execute("DELETE FROM maintenance", [])?)
+    }
+
+    /// Pauses still running at `now`, host to end time. Ended ones are removed.
+    pub fn paused(&self, now: u64) -> Result<std::collections::BTreeMap<String, u64>> {
+        let db = self.db();
+        db.execute("DELETE FROM maintenance WHERE until <= ?1", [now as i64])?;
+        let mut stmt = db.prepare_cached("SELECT host, until FROM maintenance")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Traffic observed for one connector over one flush period.
@@ -433,6 +473,24 @@ mod tests {
         assert_eq!(s.traffic_first("none").unwrap(), None);
         assert_eq!(s.traffic_hourly("k", 0, 4 * 3600).unwrap(), vec![(1, 17, 3), (3, 100, 0)]);
         assert_eq!(s.traffic_hourly("k", 0, 3 * 3600).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn maintenance_pauses() {
+        let s = Store::in_memory();
+        s.pause("a.example.com", 200).unwrap();
+        s.pause("b.example.com", PAUSED_FOREVER).unwrap();
+        let p = s.paused(100).unwrap();
+        assert_eq!(paused_until(&p, "a.example.com"), Some(200));
+        assert_eq!(paused_until(&p, "c.example.com"), None);
+        assert_eq!(s.paused(300).unwrap().len(), 1, "an ended pause is dropped");
+        s.pause("*", 500).unwrap();
+        let p = s.paused(300).unwrap();
+        assert_eq!(paused_until(&p, "c.example.com"), Some(500));
+        assert_eq!(paused_until(&p, "b.example.com"), Some(PAUSED_FOREVER));
+        assert!(s.resume("*").unwrap());
+        assert!(!s.resume("*").unwrap());
+        assert_eq!(s.resume_all().unwrap(), 1);
     }
 
     #[test]

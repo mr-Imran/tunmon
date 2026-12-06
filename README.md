@@ -58,6 +58,8 @@ Without systemd (some containers, WSL), background monitoring is skipped; `tunmo
 | `tunmon gui` | Open the dashboard in its own window. Starts monitoring itself if no daemon is running. `--install-launcher` adds tunmon to the application menu. |
 | `tunmon status` | Ask the running daemon for the current state, with uptime and traffic. |
 | `tunmon events` | Recent state changes. |
+| `tunmon pause HOST... --for 2h` | Hold a site's alerts while you work on it (`--all` for every site, `--for forever` until resumed). Checks and history keep running. With no hostname, lists the pauses. |
+| `tunmon resume HOST...` | Turn alerts back on before a pause ends (`--all` for every pause). |
 | `tunmon forget HOST` | Stop tracking a hostname whose tunnel is gone. |
 | `tunmon service install` | Run the daemon as a systemd user service (`uninstall`, `status`). |
 | `tunmon config init` | Create `~/.config/tunmon/config.toml` with the defaults. |
@@ -69,7 +71,7 @@ For every hostname, in the order a request travels:
 1. **connector**: is the tunnel client running, and connected to the edge?
 2. **dns**: does the hostname resolve, both locally and on public DNS, and does it point at the tunnel provider?
 3. **tcp** and **tls**: can the public endpoint be reached, and is its certificate valid and not about to expire?
-4. **edge**: what does a real request through the tunnel return, and how fast?
+4. **edge**: what does a real request through the tunnel return, how fast, and is it really your app? An HTTP 200 that is an error page (`502 Bad Gateway`, a Python traceback, a PHP fatal error) or a web server's default page ("Welcome to nginx!") counts as down. Set `detect_error_pages = false` to turn that off, or say exactly what to expect with `expect_text` or `expect_json` (see [Configuration](#configuration)).
 5. **origin**: does the local service answer when asked directly?
 
 The first broken stage is reported as the cause, with a suggested fix. For example, a 502 from Cloudflare is reported as "nothing is listening on port 5000" when the origin refuses the connection, as "the service is returning HTTP 500" when the app itself fails, and as a likely `http://` vs `https://` mismatch when the app answers locally but not through the tunnel.
@@ -110,6 +112,8 @@ They are delivered by:
 - webhooks: Slack, Discord, or any endpoint that accepts JSON
 - a shell command, with `TUNMON_HOST`, `TUNMON_STATE`, `TUNMON_PREVIOUS`, `TUNMON_CAUSE`, `TUNMON_SUMMARY` and `TUNMON_HINT` set
 
+**Maintenance.** Pause a site's alerts while you work on it, with `tunmon pause app.example.com --for 1h` or the buttons in the site's detail view; Settings pauses every site at once. The site is still checked and its history kept; only the alerts wait. If it is still down when the pause ends, one alert says so. Pauses are kept across restarts.
+
 ## Traffic
 
 The daemon samples each cloudflared connector every 2 seconds while the dashboard is open, and every 30 seconds otherwise, and reports:
@@ -135,6 +139,7 @@ Things to know:
 - **Sites**: every hostname with its state, and a detail view per site.
 - **Tunnels**: traffic per tunnel, and **Start / Stop / Restart** buttons. These work for tunnels run by systemd (user services without a password, system services may ask for one). A tunnel started by hand can be stopped but not started again, because its command line usually holds the tunnel token, which tunmon never stores.
 - **Resources**: CPU and memory for the machine, each tunnel, the local apps your sites point at (found by their port), and tunmon itself. Apps run by another user or in a container show their port but not their usage.
+- **Maintenance**: pause a site's alerts for 30 minutes, an hour, four hours or until you resume them, from its detail view. Paused sites carry an "Alerts paused" tag; a pause of every site shows at the top of the page with a button to resume.
 - **Settings**: check interval, alert rules, webhooks, which sites to watch, update checks, or the raw config file. Changes apply right away, and comments in the file are kept.
 - **Updates**: once a day tunmon asks GitHub whether a newer release exists (turn it off in Settings). When there is one, the dashboard shows an update button; it downloads the release, verifies its checksum, replaces the program and restarts. Copies built from source update with git instead.
 
@@ -157,12 +162,21 @@ webhooks = ["https://hooks.slack.com/services/…"]
 hostname = "api.example.com"
 path = "/health"
 expect_status = [200]
+expect_json = "status=ok"       # or just a field that must be true: "checks.db"
+headers = { Authorization = "Bearer …" }
+
+# The page must contain this text
+[[target]]
+hostname = "app.example.com"
+expect_text = "Sign in"
 
 # Stop monitoring a hostname
 [[target]]
 hostname = "scratch.example.com"
 ignore = true
 ```
+
+`expect_text` and `expect_json` read the first 256 kB of the answer; JSON paths take dots and list positions (`nodes.0.up`). `headers` are sent with every check of that hostname, through the tunnel and to the local service; `Host` and the connection headers are set by tunmon and cannot be overridden.
 
 Restart the daemon after changing the config.
 

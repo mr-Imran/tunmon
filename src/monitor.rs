@@ -190,6 +190,9 @@ pub struct Monitor {
     /// 24-hour figures per host, recomputed only now and then.
     day: HashMap<String, (u64, Option<f64>, Vec<u8>)>,
     slow: HashMap<String, SlowWatch>,
+    /// Hosts whose alerts were paused in the previous round, to notice
+    /// a pause ending.
+    was_paused: std::collections::HashSet<String>,
 }
 
 /// How long a host's 24-hour summary is reused before it is recomputed.
@@ -215,12 +218,15 @@ impl Monitor {
             last_prune: 0,
             day: HashMap::new(),
             slow: HashMap::new(),
+            was_paused: Default::default(),
         }
     }
 
     pub async fn tick(&mut self) {
         let (disc, reports) = run_cycle(&self.cfg, Some(&self.store), &self.checker).await;
         let now = util::now();
+        let paused = self.store.paused(now).unwrap_or_default();
+        let is_paused = |id: &str| crate::store::paused_until(&paused, id).is_some();
         let mut hosts = Vec::with_capacity(reports.len());
         let mut events = Vec::new();
 
@@ -253,7 +259,11 @@ impl Monitor {
                 }
             }
             let alerts = &self.cfg.alerts;
-            if alerts.slow_alert_ms > 0 {
+            if is_paused(&report.id) {
+                // Start over once the pause ends, so a slow spell during
+                // maintenance does not alert the moment it is over.
+                self.slow.remove(&report.id);
+            } else if alerts.slow_alert_ms > 0 {
                 let up = matches!(report.verdict, Verdict::Healthy | Verdict::Degraded);
                 let watch = self.slow.entry(report.id.clone()).or_default();
                 if let Some(news) =
@@ -273,6 +283,25 @@ impl Monitor {
             hosts.push(HostStatus { report, state: stable, since, uptime_24h, timeline });
         }
 
+        // A pause that ends with the site still broken must not hide it:
+        // whatever went wrong during maintenance is news now.
+        for h in &hosts {
+            let bad = h.state == Verdict::Down || (h.state == Verdict::Degraded && self.cfg.alerts.on_degraded);
+            if bad && self.was_paused.contains(&h.report.id) && !is_paused(&h.report.id) {
+                let event = Event {
+                    ts: now,
+                    host: h.report.id.clone(),
+                    from: h.state,
+                    to: h.state,
+                    cause: h.report.cause.clone(),
+                    summary: format!("still {} after the maintenance pause: {}", h.state.as_str(), h.report.summary),
+                    hint: h.report.hint.clone(),
+                };
+                events.push((event, true));
+            }
+        }
+        self.was_paused = hosts.iter().map(|h| h.report.id.clone()).filter(|id| is_paused(id)).collect();
+
         let live: std::collections::HashSet<&str> = hosts.iter().map(|h| h.report.id.as_str()).collect();
         self.states.retain(|id, _| live.contains(id.as_str()));
         self.day.retain(|id, _| live.contains(id.as_str()));
@@ -284,7 +313,8 @@ impl Monitor {
         for (event, send) in events {
             println!("{}: {} -> {} ({})", event.host, event.from.as_str(), event.to.as_str(), event.summary);
             let _ = self.store.record_event(&event);
-            if send {
+            // Paused hosts keep their history; they just stay quiet.
+            if send && !is_paused(&event.host) {
                 self.alerter.send(&event).await;
             }
         }

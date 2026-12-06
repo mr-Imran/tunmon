@@ -51,6 +51,7 @@ pub fn router(app: App) -> Router {
         .route("/api/update/check", post(check_update))
         .route("/api/update/apply", post(apply_update))
         .route("/api/tunnel", post(tunnel_action))
+        .route("/api/pause", post(pause_action))
         .layer(axum::middleware::from_fn(require_dashboard));
     Router::new()
         .merge(actions)
@@ -268,12 +269,54 @@ struct StatusView {
     snapshot: Snapshot,
     /// What the dashboard may offer for each connector, by key.
     controls: std::collections::HashMap<String, crate::control::Abilities>,
+    /// Paused alerts: hostname (or `*` for every site) to when they resume.
+    paused: std::collections::BTreeMap<String, u64>,
+    paused_forever: u64,
 }
 
 async fn status(State(app): State<App>) -> Json<StatusView> {
     let snapshot = snapshot(&app).as_ref().clone();
     let controls = snapshot.connectors.iter().map(|c| (c.key.clone(), crate::control::abilities(c))).collect();
-    Json(StatusView { snapshot, controls })
+    // Read fresh, so a pause shows the moment it is set.
+    let paused = app.store.paused(util::now()).unwrap_or_default();
+    Json(StatusView { snapshot, controls, paused, paused_forever: crate::store::PAUSED_FOREVER })
+}
+
+#[derive(Deserialize)]
+struct PauseAction {
+    /// A hostname, or `*` for every site.
+    host: String,
+    /// Minutes to pause for; 0 until resumed; absent to resume now.
+    minutes: Option<u64>,
+}
+
+async fn pause_action(State(app): State<App>, Json(body): Json<PauseAction>) -> Response {
+    let host = body.host.trim();
+    if host.is_empty() || host.len() > 300 {
+        return fail(StatusCode::BAD_REQUEST, "which site?");
+    }
+    let now = util::now();
+    let who = if host == "*" { "every site".to_string() } else { host.to_string() };
+    let result = match body.minutes {
+        None => app.store.resume(host).map(|_| format!("Alerts for {who} are back on.")),
+        Some(0) => app
+            .store
+            .pause(host, crate::store::PAUSED_FOREVER)
+            .map(|_| format!("Alerts for {who} are paused until you resume them.")),
+        Some(m) => {
+            let m = m.min(30 * 24 * 60);
+            app.store.pause(host, now + m * 60).map(|_| format!("Alerts for {who} are paused for {}.", util::human_dur(m * 60)))
+        }
+    };
+    match result {
+        Ok(message) => Json(serde_json::json!({
+            "ok": true,
+            "message": message,
+            "paused": app.store.paused(now).unwrap_or_default(),
+        }))
+        .into_response(),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn traffic(State(app): State<App>) -> Json<crate::traffic::TrafficView> {
